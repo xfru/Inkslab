@@ -1,4 +1,4 @@
-﻿use crate::common::*;
+use crate::common::*;
 use crate::lan_server::LanHub;
 use std::{
     collections::HashMap,
@@ -1928,7 +1928,37 @@ const PORTAL_HTML: &str = r##"<!DOCTYPE html>
     font-size: 13.5px; font-family: inherit; outline: none;
     transition: border-color .18s, box-shadow .18s, background .18s;
   }
-  .inp:focus, .sel:focus { border-color: var(--primary); box-shadow: 0 0 0 3px rgba(17,17,19,.08); }
+  .inp:focus { border-color: var(--primary); box-shadow: 0 0 0 3px rgba(17,17,19,.08); }
+  .cdd { position: relative; width: 100%; }
+  .cdd-btn {
+    width: 100%; height: 42px; padding: 0 14px; border-radius: 8px;
+    border: 1px solid var(--line); background: var(--surface-2); color: var(--text);
+    font-size: 13.5px; font-weight: 600; font-family: inherit; cursor: pointer;
+    display: flex; align-items: center; justify-content: space-between; gap: 8px;
+    transition: all .2s cubic-bezier(.22,1,.36,1);
+  }
+  .cdd-btn:hover { background: var(--pale); border-color: var(--muted); }
+  .cdd.open .cdd-btn { border-color: var(--primary); box-shadow: 0 0 0 3px rgba(17,17,19,.08); }
+  .cdd-chev { transition: transform .2s ease; flex-shrink: 0; }
+  .cdd.open .cdd-chev { transform: rotate(180deg); }
+  .cdd-menu {
+    position: absolute; left: 0; right: 0; top: calc(100% + 6px); z-index: 40;
+    background: var(--surface); border: 1px solid var(--line); border-radius: 10px;
+    padding: 6px; box-shadow: 0 12px 32px rgba(0,0,0,.14);
+    max-height: 220px; overflow-y: auto;
+    opacity: 0; transform: translateY(-6px) scale(.98); pointer-events: none;
+    transition: all .18s cubic-bezier(.22,1,.36,1);
+  }
+  .cdd.open .cdd-menu { opacity: 1; transform: translateY(0) scale(1); pointer-events: auto; }
+  .cdd-opt {
+    width: 100%; border: none; background: transparent; color: var(--text);
+    padding: 9px 12px; border-radius: 7px; font-size: 13px; font-weight: 600;
+    text-align: left; cursor: pointer; display: flex; align-items: center; justify-content: space-between;
+    transition: background .15s ease;
+  }
+  .cdd-opt:hover { background: var(--pale); }
+  .cdd-opt.active { background: var(--primary); color: var(--surface); }
+  body.dark .cdd-opt.active { color: #09090B; }
   .dropzone {
     border: 2px dashed var(--line); border-radius: 12px;
     background: var(--surface-2); padding: 28px 18px; text-align: center;
@@ -2051,7 +2081,11 @@ const PORTAL_HTML: &str = r##"<!DOCTYPE html>
         </div>
         <div class="field">
           <label for="kelas">Pilih Kelas *</label>
-          <select class="sel" id="kelas" name="kelas" required></select>
+          <input type="hidden" id="kelas" name="kelas" required>
+          <div class="cdd" id="cddKelas">
+            <button type="button" class="cdd-btn" id="cddKelasBtn"><span id="cddKelasLbl">Pilih kelas...</span><svg class="cdd-chev" width="16" height="16" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2.2"><polyline points="6 9 12 15 18 9"/></svg></button>
+            <div class="cdd-menu" id="cddKelasMenu"></div>
+          </div>
         </div>
         <div class="field">
           <label for="catatan">Judul Tugas / Keterangan (Opsional)</label>
@@ -2090,7 +2124,11 @@ const PORTAL_HTML: &str = r##"<!DOCTYPE html>
         <span class="badge badge-ok" id="countBadge">0 terkumpul</span>
       </div>
       <div class="list-tools">
-        <select class="sel" id="filterKelas" style="height:36px;font-size:12.5px"><option value="">Semua Kelas</option></select>
+        <input type="hidden" id="filterKelas" value="">
+        <div class="cdd" id="cddFilter">
+          <button type="button" class="cdd-btn" id="cddFilterBtn" style="height:36px;font-size:12.5px"><span id="cddFilterLbl">Semua Kelas</span><svg class="cdd-chev" width="15" height="15" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2.2"><polyline points="6 9 12 15 18 9"/></svg></button>
+          <div class="cdd-menu" id="cddFilterMenu"></div>
+        </div>
       </div>
       <div class="list" id="subList"><div class="empty">Memuat daftar pengumpulan...</div></div>
       <div class="privacy-box">
@@ -2156,6 +2194,30 @@ document.getElementById('fcRm').onclick=()=>{fi.value='';updateFileUI();};
 ['dragleave','drop'].forEach(ev=>dz.addEventListener(ev,e=>{e.preventDefault();dz.classList.remove('drag');}));
 dz.addEventListener('drop',e=>{if(e.dataTransfer.files.length){fi.files=e.dataTransfer.files;updateFileUI();}});
 
+function bindCustomDropdown(wrapId, btnId, menuId, lblId, inputId, onChange){
+  const wrap=document.getElementById(wrapId),btn=document.getElementById(btnId),menu=document.getElementById(menuId),lbl=document.getElementById(lblId),inp=document.getElementById(inputId);
+  btn.onclick=e=>{e.stopPropagation();document.querySelectorAll('.cdd.open').forEach(x=>{if(x!==wrap)x.classList.remove('open');});wrap.classList.toggle('open');};
+  return (opts, keepVal)=>{
+    const cur=keepVal!==undefined?keepVal:inp.value;
+    const valid=opts.some(o=>o.val===cur)?cur:(opts[0]?opts[0].val:'');
+    inp.value=valid;
+    const activeOpt=opts.find(o=>o.val===valid)||opts[0];
+    lbl.textContent=activeOpt?activeOpt.lbl:'Pilih...';
+    menu.innerHTML=opts.map(o=>`<button type="button" class="cdd-opt${o.val===valid?' active':''}" data-v="${esc(o.val)}"><span>${esc(o.lbl)}</span>${o.val===valid?'<span>✓</span>':''}</button>`).join('');
+    menu.querySelectorAll('.cdd-opt').forEach(b=>b.onclick=()=>{
+      inp.value=b.dataset.v;
+      lbl.textContent=b.firstChild.textContent;
+      menu.querySelectorAll('.cdd-opt').forEach(x=>x.classList.toggle('active',x===b));
+      wrap.classList.remove('open');
+      if(onChange)onChange(inp.value);
+    });
+  };
+}
+document.addEventListener('click',()=>document.querySelectorAll('.cdd.open').forEach(x=>x.classList.remove('open')));
+document.addEventListener('keydown',e=>{if(e.key==='Escape')document.querySelectorAll('.cdd.open').forEach(x=>x.classList.remove('open'));});
+const setKelasOpts=bindCustomDropdown('cddKelas','cddKelasBtn','cddKelasMenu','cddKelasLbl','kelas',null);
+const setFilterOpts=bindCustomDropdown('cddFilter','cddFilterBtn','cddFilterMenu','cddFilterLbl','filterKelas',()=>renderList());
+
 async function loadInfo(){
   try{
     const r=await fetch('/api/info');const d=await r.json();
@@ -2166,11 +2228,9 @@ async function loadInfo(){
     const st=document.getElementById('statusPill');
     if(!d.accepting){st.textContent='Upload Ditutup';st.className='badge badge-err';document.getElementById('submitBtn').disabled=true;}
     else{st.textContent='Mode Privasi Aktif';st.className='badge badge-ok';document.getElementById('submitBtn').disabled=false;}
-    const ks=document.getElementById('kelas');const prevK=ks.value;const prevF=fk.value;
-    ks.innerHTML=(d.classes||[]).map(c=>`<option value="${esc(c)}">${esc(c)}</option>`).join('');
-    if(prevK)ks.value=prevK;
-    fk.innerHTML='<option value="">Semua Kelas</option>'+(d.classes||[]).map(c=>`<option value="${esc(c)}">${esc(c)}</option>`).join('');
-    if(prevF)fk.value=prevF;
+    const clsList=(d.classes||[]).map(c=>({val:c,lbl:c}));
+    setKelasOpts(clsList);
+    setFilterOpts([{val:'',lbl:'Semua Kelas'},...clsList]);
     allSubs=d.submissions||[];
     renderList();
   }catch(e){}

@@ -791,9 +791,19 @@ fn run_self_installer(current_exe: &Path, cfg: &ClientBundleConfig) {
     let pc = computer_name();
     let target = install_target_path();
 
-    // Hentikan agen lama jika sedang berjalan agar file dapat diganti bersih
+    // Hentikan agen lama (termasuk LabNexa-Agent.exe lama) agar file diganti bersih
     let _ = Command::new("taskkill")
-        .args(["/F", "/IM", "InksLab-Agent.exe"])
+        .args(["/F", "/IM", "InksLab-Agent.exe", "/IM", "LabNexa-Agent.exe"])
+        .creation_flags(CREATE_NO_WINDOW)
+        .status();
+    let _ = Command::new("reg.exe")
+        .args([
+            "delete",
+            r"HKCU\Software\Microsoft\Windows\CurrentVersion\Run",
+            "/v",
+            "LabNexaAgent",
+            "/f",
+        ])
         .creation_flags(CREATE_NO_WINDOW)
         .status();
     thread::sleep(Duration::from_millis(250));
@@ -2775,9 +2785,9 @@ fn main() {
             break;
         }
         let sleep_ms = if now() <= SCREEN_FAST_UNTIL.load(Ordering::Relaxed) {
-            280
+            120
         } else {
-            2000
+            1500
         };
         thread::sleep(Duration::from_millis(sleep_ms));
     }

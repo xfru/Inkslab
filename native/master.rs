@@ -5771,7 +5771,7 @@ fn open_remote_viewer_modal(owner: H, pc_name: &str) {
         s.remote_modal.target_pc = pc_name.to_string();
         s.remote_modal.done = false;
         s.remote_modal.hovered_btn = 0;
-        s.remote_modal.direct_control = false;
+        s.remote_modal.direct_control = true;
         s.remote_modal.last_move_ms = 0;
         (s.instance, s.font_medium, s.lan_hub.clone())
     });
@@ -5842,7 +5842,7 @@ fn open_remote_viewer_modal(owner: H, pc_name: &str) {
         let gap = scale(6);
         let mut bx = scale(18);
         for (bid, blbl, bw) in [
-            (ID_RM_DIRECT, "Kendali Langsung", scale(140)),
+            (ID_RM_DIRECT, "Kendali: AKTIF", scale(140)),
             (ID_RM_RDP, "Remote (RDP)", scale(114)),
             (ID_RM_SNAP, "Segarkan", scale(86)),
             (ID_RM_SAVE_SHOT, "Simpan Bukti", scale(108)),
