@@ -1101,7 +1101,7 @@ unsafe extern "system" fn lock_overlay_proc(w: isize, m: u32, a: usize, b: isize
                 let ch = rc.bottom - rc.top;
 
                 // Latar belakang Deep Indigo (#2B308B -> BGR 0x008B302B)
-                let bg = CreateSolidBrush(0x008B_302B);
+                let bg = CreateSolidBrush(0x000B_0909);
                 FillRect(hdc, &rc, bg);
                 DeleteObject(bg);
 
@@ -1112,14 +1112,14 @@ unsafe extern "system" fn lock_overlay_proc(w: isize, m: u32, a: usize, b: isize
                 let cy = (ch - card_h) / 2;
 
                 let white_br = CreateSolidBrush(0x00FF_FFFF);
-                let border_pen = CreatePen(0, 2, 0x00FF_DECE); // #CEDEFF
+                let border_pen = CreatePen(0, 2, 0x00E7_E4E4); // #E4E4E7
                 let old_b = SelectObject(hdc, white_br);
                 let old_p = SelectObject(hdc, border_pen);
                 RoundRect(hdc, cx, cy, cx + card_w, cy + card_h, 28, 28);
 
-                // Badge ikon biru (#5A81FA -> BGR 0x00FA815A) di atas kartu
-                let pri_br = CreateSolidBrush(0x00FA_815A);
-                let pri_pen = CreatePen(0, 1, 0x00FA_815A);
+                // Badge ikon obsidian (#111113) di atas kartu
+                let pri_br = CreateSolidBrush(0x0013_1111);
+                let pri_pen = CreatePen(0, 1, 0x0013_1111);
                 SelectObject(hdc, pri_br);
                 SelectObject(hdc, pri_pen);
                 let bx = cx + (card_w - 64) / 2;
@@ -1230,8 +1230,8 @@ unsafe extern "system" fn lock_overlay_proc(w: isize, m: u32, a: usize, b: isize
                 DrawTextW(hdc, wide(&msg_txt).as_ptr(), -1, &mut r_m, 0x0011);
 
                 // Kapsul info di bawah kartu
-                let tint_br = CreateSolidBrush(0x00FF_F4F2); // #F2F4FF
-                let tint_pen = CreatePen(0, 1, 0x00FF_DECE);
+                let tint_br = CreateSolidBrush(0x00C7_F3FE); // #FEF3C7 amber warning tint
+                let tint_pen = CreatePen(0, 1, 0x0006_77D9);
                 SelectObject(hdc, tint_br);
                 SelectObject(hdc, tint_pen);
                 RoundRect(
@@ -1244,7 +1244,7 @@ unsafe extern "system" fn lock_overlay_proc(w: isize, m: u32, a: usize, b: isize
                     18,
                 );
                 SelectObject(hdc, f_sub);
-                SetTextColor(hdc, 0x008B_302B);
+                SetTextColor(hdc, 0x0006_77D9);
                 let mut r_s = Rect {
                     left: cx + 44,
                     top: cy + card_h - 54,

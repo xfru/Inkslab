@@ -349,6 +349,7 @@ extern "system" {
     fn MoveWindow(w: H, x: i32, y: i32, width: i32, height: i32, repaint: i32) -> i32;
     fn GetClientRect(w: H, rect: *mut Rect) -> i32;
     fn InvalidateRect(w: H, rect: usize, erase: i32) -> i32;
+    fn RedrawWindow(w: H, rect: usize, rgn: H, flags: u32) -> i32;
     fn SetTimer(w: H, id: usize, ms: u32, proc: usize) -> usize;
     fn KillTimer(w: H, id: usize) -> i32;
     fn PostQuitMessage(code: i32);
@@ -2344,22 +2345,8 @@ unsafe fn draw_screen_preview(
         let bands = 12;
         for i in 0..bands {
             let t_f = i as f32 / (bands - 1) as f32;
-            let (r, g, b) = if t_f < 0.5 {
-                let k = t_f * 2.0;
-                (
-                    (148.0 + (83.0 - 148.0) * k) as u32,
-                    (203.0 + (111.0 - 203.0) * k) as u32,
-                    (255.0 + (232.0 - 255.0) * k) as u32,
-                )
-            } else {
-                let k = (t_f - 0.5) * 2.0;
-                (
-                    (83.0 + (52.0 - 83.0) * k) as u32,
-                    (111.0 + (66.0 - 111.0) * k) as u32,
-                    (232.0 + (167.0 - 232.0) * k) as u32,
-                )
-            };
-            let bgr_col = (b << 16) | (g << 8) | r;
+            let v = (39.0 + (11.0 - 39.0) * t_f) as u32;
+            let bgr_col = ((v + 2) << 16) | (v << 8) | v;
             let by1 = rc.top + (h * i) / bands;
             let by2 = rc.top + (h * (i + 1)) / bands + 1;
             let br = CreateSolidBrush(bgr_col);
@@ -2376,7 +2363,7 @@ unsafe fn draw_screen_preview(
             DeleteObject(br);
         }
     } else {
-        let off_br = CreateSolidBrush(0x00C2_ACA3); // #A3ACC2
+        let off_br = CreateSolidBrush(0x003F_3F3F); // #3F3F3F neutral offline
         FillRect(hdc, &rc, off_br);
         DeleteObject(off_br);
     }
@@ -2553,7 +2540,7 @@ unsafe fn draw_donut_chart(
     let old_pen = SelectObject(hdc, no_pen);
 
     // Base ring track (offline / empty color)
-    let track_col = if t.dark { 0x0054_3D2F } else { 0x00F6_E1D8 };
+    let track_col = t.line;
     let track_br = CreateSolidBrush(track_col);
     let old_br = SelectObject(hdc, track_br);
     Ellipse(hdc, left, top, right, bottom);
@@ -2896,7 +2883,7 @@ unsafe fn draw_pill_button(dis: &DrawItemStruct, modal_hover: i32) {
 
     // Special Avatar button (top-right "AD" with consistent 8px squared radius)
     if matches!(variant, BtnVariant::AvatarCircle) {
-        let av_col = if t.dark { 0x008D_4D32 } else { 0x008F_3D2C }; // #2C3D8F / #324D8D
+        let av_col = t.blue;
         let pad = 2;
         draw_rounded_box(
             mem_dc,
@@ -2982,161 +2969,144 @@ unsafe fn draw_pill_button(dis: &DrawItemStruct, modal_hover: i32) {
         return;
     }
 
-    let (fill_col, border_col, text_col, use_bold_font) = if id == ID_AUTOSYNC_BTN {
-        if auto_sync_on {
-            if is_hovered {
-                (t.pale, Some(t.blue), t.brand_accent, true)
+    let soft_hov = if t.dark { 0x0038_3636 } else { 0x00E4_E2E2 };
+    let (norm_fill, hov_fill, border_col, norm_txt, hov_txt, use_bold_font) =
+        if id == ID_AUTOSYNC_BTN {
+            if auto_sync_on {
+                (t.green_bg, t.green, None, t.green, COL_WHITE, true)
             } else {
-                (t.green_bg, None, t.green, true)
+                (t.orange_bg, t.orange, None, t.orange, COL_WHITE, true)
             }
-        } else if is_hovered {
-            (t.pale, Some(t.orange), t.orange, true)
         } else {
-            (t.orange_bg, None, t.orange, true)
-        }
-    } else {
-        match variant {
-            BtnVariant::NavTab(p_idx) => {
-                let active = active_page == p_idx;
-                if active {
-                    (t.pale, None, t.brand_accent, true)
-                } else if is_hovered {
-                    (t.surface_alt, None, t.text, false)
-                } else {
-                    (t.surface, None, t.muted, false)
-                }
-            }
-            BtnVariant::CatMenu(cat_idx) => {
-                let active = match cat_idx {
-                    1 => active_page == 1 || active_page == 5,
-                    2 => active_page == 2 || active_page == 3,
-                    5 => active_page == 4,
-                    _ => false,
-                };
-                if active {
-                    (t.pale, None, t.brand_accent, true)
-                } else if is_hovered {
-                    (t.surface_alt, None, t.text, false)
-                } else {
-                    (t.surface, None, t.muted, false)
-                }
-            }
-            BtnVariant::GhostLink => {
-                if is_hovered {
-                    (t.pale, None, t.brand_accent, true)
-                } else {
-                    (t.surface, None, t.brand_accent, true)
-                }
-            }
-            BtnVariant::PrimaryPill => {
-                if is_disabled {
-                    (t.pale, None, t.muted, false)
-                } else if is_pressed || is_hovered {
-                    (t.blue_hover, None, COL_WHITE, true)
-                } else {
-                    (t.blue, None, COL_WHITE, true)
-                }
-            }
-            BtnVariant::SecondaryPill => {
-                if is_disabled {
-                    (t.pale, None, t.muted, false)
-                } else if is_pressed || is_hovered {
-                    (COL_SECONDARY_DARK, None, COL_WHITE, true)
-                } else {
-                    (COL_SECONDARY, None, COL_WHITE, true)
-                }
-            }
-            BtnVariant::SoftTintPill => {
-                if is_disabled {
-                    (t.bg, None, t.muted, false)
-                } else if is_pressed || is_hovered {
-                    (t.pale, None, t.brand_accent, true)
-                } else {
-                    (t.pale, None, t.text, true)
-                }
-            }
-            BtnVariant::SuccessSoftPill => {
-                if is_disabled {
-                    (t.bg, None, t.muted, false)
-                } else if is_pressed || is_hovered {
-                    (t.green, None, COL_WHITE, true)
-                } else {
-                    (t.green_bg, None, t.green, true)
-                }
-            }
-            BtnVariant::WarningSoftPill => {
-                if is_disabled {
-                    (t.bg, None, t.muted, false)
-                } else if is_pressed || is_hovered {
-                    (t.orange, None, COL_WHITE, true)
-                } else {
-                    (t.orange_bg, None, t.orange, true)
-                }
-            }
-            BtnVariant::DropdownPill => {
-                if is_pressed || is_hovered {
-                    (t.pale, None, t.brand_accent, true)
-                } else if id == ID_DASH_PERIOD_BTN {
-                    (t.surface_alt, None, t.text, false)
-                } else {
-                    (t.surface, None, t.text, false)
-                }
-            }
-            BtnVariant::OutlinePill => {
-                if is_disabled {
-                    (t.bg, None, t.muted, false)
-                } else if is_pressed || is_hovered {
-                    (t.pale, None, t.brand_accent, true)
-                } else {
-                    (t.surface_alt, None, t.text, true)
-                }
-            }
-            BtnVariant::DangerOutlinePill => {
-                if is_disabled {
-                    (t.bg, None, t.muted, false)
-                } else if is_pressed || is_hovered {
-                    (t.red, None, COL_WHITE, true)
-                } else {
-                    (t.red_bg, None, t.red, true)
-                }
-            }
-            BtnVariant::SegmentTab(tab_idx) => {
-                let active = STATE.with(|st| {
-                    let s = st.borrow();
-                    match tab_idx {
-                        0..=3 => s.filter_mode == tab_idx,
-                        10..=12 => s.lab_view_mode as i32 == tab_idx - 10,
-                        20..=21 => s.portal_subtab as i32 == tab_idx - 20,
-                        30..=33 => s.settings_subtab as i32 == tab_idx - 30,
-                        _ => active_filter == tab_idx,
+            match variant {
+                BtnVariant::NavTab(p_idx) => {
+                    if active_page == p_idx {
+                        (t.blue, t.blue_hover, None, COL_WHITE, COL_WHITE, true)
+                    } else {
+                        (t.surface, t.pale, None, t.muted, t.text, false)
                     }
-                });
-                if active {
-                    (t.blue, None, COL_WHITE, true)
-                } else if is_hovered {
-                    (t.surface_alt, None, t.text, false)
-                } else {
-                    (t.pale, None, t.muted, false)
+                }
+                BtnVariant::CatMenu(cat_idx) => {
+                    let active = match cat_idx {
+                        1 => active_page == 1 || active_page == 5,
+                        2 => active_page == 2 || active_page == 3,
+                        5 => active_page == 4,
+                        _ => false,
+                    };
+                    if active {
+                        (t.blue, t.blue_hover, None, COL_WHITE, COL_WHITE, true)
+                    } else {
+                        (t.surface, t.pale, None, t.muted, t.text, false)
+                    }
+                }
+                BtnVariant::GhostLink => (t.surface, t.pale, None, t.text, t.text, true),
+                BtnVariant::PrimaryPill => {
+                    if is_disabled {
+                        (t.pale, t.pale, None, t.muted, t.muted, false)
+                    } else {
+                        (t.blue, t.blue_hover, None, COL_WHITE, COL_WHITE, true)
+                    }
+                }
+                BtnVariant::SecondaryPill => {
+                    if is_disabled {
+                        (t.pale, t.pale, None, t.muted, t.muted, false)
+                    } else {
+                        (
+                            COL_SECONDARY,
+                            COL_SECONDARY_DARK,
+                            None,
+                            COL_WHITE,
+                            COL_WHITE,
+                            true,
+                        )
+                    }
+                }
+                BtnVariant::SoftTintPill => {
+                    if is_disabled {
+                        (t.bg, t.bg, None, t.muted, t.muted, false)
+                    } else {
+                        (
+                            t.pale,
+                            soft_hov,
+                            if hover_t > 0.2 { Some(t.line) } else { None },
+                            t.text,
+                            t.text,
+                            true,
+                        )
+                    }
+                }
+                BtnVariant::SuccessSoftPill => {
+                    if is_disabled {
+                        (t.bg, t.bg, None, t.muted, t.muted, false)
+                    } else {
+                        (t.green_bg, t.green, None, t.green, COL_WHITE, true)
+                    }
+                }
+                BtnVariant::WarningSoftPill => {
+                    if is_disabled {
+                        (t.bg, t.bg, None, t.muted, t.muted, false)
+                    } else {
+                        (t.orange_bg, t.orange, None, t.orange, COL_WHITE, true)
+                    }
+                }
+                BtnVariant::DropdownPill => (
+                    if id == ID_DASH_PERIOD_BTN {
+                        t.surface_alt
+                    } else {
+                        t.surface
+                    },
+                    t.pale,
+                    Some(t.line),
+                    t.text,
+                    t.text,
+                    false,
+                ),
+                BtnVariant::OutlinePill => {
+                    if is_disabled {
+                        (t.bg, t.bg, None, t.muted, t.muted, false)
+                    } else {
+                        (t.surface_alt, soft_hov, Some(t.line), t.text, t.text, true)
+                    }
+                }
+                BtnVariant::DangerOutlinePill => {
+                    if is_disabled {
+                        (t.bg, t.bg, None, t.muted, t.muted, false)
+                    } else {
+                        (t.red_bg, t.red, None, t.red, COL_WHITE, true)
+                    }
+                }
+                BtnVariant::SegmentTab(tab_idx) => {
+                    let active = STATE.with(|st| {
+                        let s = st.borrow();
+                        match tab_idx {
+                            0..=3 => s.filter_mode == tab_idx,
+                            10..=12 => s.lab_view_mode as i32 == tab_idx - 10,
+                            20..=21 => s.portal_subtab as i32 == tab_idx - 20,
+                            30..=33 => s.settings_subtab as i32 == tab_idx - 30,
+                            _ => active_filter == tab_idx,
+                        }
+                    });
+                    if active {
+                        (t.blue, t.blue_hover, None, COL_WHITE, COL_WHITE, true)
+                    } else {
+                        (t.pale, soft_hov, None, t.muted, t.text, false)
+                    }
+                }
+                BtnVariant::ToolIcon | BtnVariant::AvatarCircle => {
+                    (t.surface, t.pale, None, t.muted, t.text, false)
                 }
             }
-            BtnVariant::ToolIcon | BtnVariant::AvatarCircle => (t.surface, None, t.muted, false),
-        }
-    };
-
-    let anim_fill = if !is_disabled && hover_t > 0.01 && hover_t < 0.99 {
-        let target_h = match variant {
-            BtnVariant::PrimaryPill => t.blue_hover,
-            BtnVariant::SuccessSoftPill => t.green,
-            BtnVariant::WarningSoftPill => t.orange,
-            BtnVariant::DangerOutlinePill => t.red,
-            _ => t.pale,
         };
-        lerp_color(fill_col, target_h, hover_t * 0.55)
+
+    let ease_h = if is_pressed {
+        1.0
     } else {
-        fill_col
+        hover_t * (2.0 - hover_t)
     };
+    let anim_fill = lerp_color(norm_fill, hov_fill, ease_h);
+    let text_col = lerp_color(norm_txt, hov_txt, ease_h);
     let final_fill = if click_t > 0.05 && !is_disabled {
-        lerp_color(anim_fill, t.brand_accent, click_t * 0.22)
+        lerp_color(anim_fill, t.brand_accent, click_t * 0.18)
     } else {
         anim_fill
     };
@@ -7851,7 +7821,7 @@ fn paint_dashboard(w: H) {
                 // 2-Line 3-Column Legend matching reference (.legend div + b)
                 let leg_y = m.dash_health_card.bottom - scale(46);
                 let leg_w = (m.dash_health_card.right - m.dash_health_card.left - scale(28)) / 3;
-                let track_col = if t.dark { 0x0054_3D2F } else { 0x00F6_E1D8 };
+                let track_col = t.line;
                 let legends = [
                     ("Sehat", format!("{healthy_cnt} PC"), t.blue),
                     ("Periksa", format!("{warning_pcs} PC"), t.orange),
@@ -12719,7 +12689,8 @@ unsafe extern "system" fn hist_canvas_proc(w: H, msg: u32, wp: usize, lp: H) -> 
                         s.lan_hub.clone(),
                     )
                 });
-            let t = theme_colors(dark_mode);
+            let _ = dark_mode;
+            let t = current_theme();
             let bg_br = CreateSolidBrush(t.surface);
             FillRect(mem_dc, &rc, bg_br);
             DeleteObject(bg_br);
@@ -13492,7 +13463,8 @@ unsafe extern "system" fn sidebar_canvas_proc(w: H, msg: u32, wp: usize, lp: H) 
                         s.font_micro,
                     )
                 });
-            let t = theme_colors(dark);
+            let _ = dark;
+            let t = current_theme();
             let bg_br = CreateSolidBrush(t.surface);
             FillRect(mem_dc, &rc, bg_br);
             DeleteObject(bg_br);
@@ -14481,6 +14453,8 @@ fn command(w: H, id: i32, notify_code: usize) {
             let now_dark = STATE.with(|st| {
                 let mut s = st.borrow_mut();
                 s.dark_mode = !s.dark_mode;
+                s.theme_anim = if s.dark_mode { 1.0 } else { 0.0 };
+                s.page_anim = 0.0;
                 s.dark_mode
             });
             set_text(
@@ -14492,112 +14466,9 @@ fn command(w: H, id: i32, notify_code: usize) {
                     "Mode Gelap"
                 },
             );
+            trigger_anim(w);
             unsafe {
-                InvalidateRect(w, 0, 1);
-                let tbl = GetDlgItem(w, ID_TABLE_CANVAS);
-                if tbl != 0 {
-                    InvalidateRect(tbl, 0, 1);
-                }
-                let mg = GetDlgItem(w, ID_MONITOR_GRID);
-                if mg != 0 {
-                    InvalidateRect(mg, 0, 1);
-                }
-                let hc = GetDlgItem(w, ID_HIST_CANVAS);
-                if hc != 0 {
-                    InvalidateRect(hc, 0, 1);
-                }
-                let sb = GetDlgItem(w, ID_SIDEBAR_CANVAS);
-                if sb != 0 {
-                    InvalidateRect(sb, 0, 1);
-                }
-                for cid in [
-                    ID_NAV_DASH,
-                    ID_NAV_PORTAL,
-                    ID_CAT_LAB,
-                    ID_CAT_KELOLA,
-                    ID_CAT_DIAG,
-                    ID_CAT_AKTIV,
-                    ID_CAT_SISTEM,
-                    ID_MENU_APP_CTRL,
-                    ID_MENU_SCHEDULE,
-                    ID_MENU_MOBILE_PWA,
-                    ID_MENU_USERS,
-                    ID_MENU_AUDIT,
-                    ID_MENU_HW_HIST,
-                    ID_MENU_GUIDE,
-                    ID_MENU_ABOUT,
-                    ID_BROADCAST_BTN,
-                    ID_WEB_BLOCK_BTN,
-                    ID_MON_MAP_BTN,
-                    ID_TOP_SEARCH_BTN,
-                    ID_LAYOUT_TOGGLE_BTN,
-                    ID_FULLSCREEN_BTN,
-                    ID_TOP_BELL_BTN,
-                    ID_TOP_AVATAR_BTN,
-                    ID_QUICK_ACT_BTN,
-                    ID_DASH_ALERT_ALL_BTN,
-                    ID_DASH_HEALTH_BTN,
-                    ID_DASH_PERIOD_BTN,
-                    ID_NAV_MONITOR,
-                    ID_MON_SNAP_ALL_BTN,
-                    ID_REMOTE_BTN,
-                    ID_LAB_DROP_BTN,
-                    ID_THEME_BTN,
-                    ID_AUTOSYNC_BTN,
-                    ID_INSTALLER_BTN,
-                    ID_DASH_ALL_PC_BTN,
-                    ID_SEARCH_EDIT,
-                    ID_FOLDER_EDIT,
-                    ID_TAB_ALL,
-                    ID_TAB_ONLINE,
-                    ID_TAB_OFFLINE,
-                    ID_TAB_ISSUE,
-                    ID_REFRESH_BTN,
-                    ID_PORTAL_BTN,
-                    ID_PORTAL_BROWSER_BTN,
-                    ID_PORTAL_COPY_BTN,
-                    ID_PORTAL_PUSH_BTN,
-                    ID_PORTAL_FOLDER_BTN,
-                    ID_SEND_FILE_BTN,
-                    ID_DASH_SC_FILE,
-                    ID_DASH_SC_INSTALL,
-                    ID_DASH_SC_MON,
-                    ID_DASH_SC_LOCK,
-                    ID_DASH_SC_UNLOCK,
-                    ID_DASH_SC_MSG,
-                    ID_DASH_SC_PORTAL,
-                    ID_DASH_SC_HIST,
-                    ID_HIST_FLAG_BTN,
-                    ID_HIST_EXPORT_BTN,
-                    ID_HIST_CLEAR_BTN,
-                    ID_SYS_FIREWALL_BTN,
-                    ID_SYS_COPYKEY_BTN,
-                    ID_CLASS_MODE_BTN,
-                    ID_MSG_BTN,
-                    ID_LOCK_BTN,
-                    ID_UNLOCK_BTN,
-                    ID_URL_BTN,
-                    ID_PING_BTN,
-                    ID_COPY_IP_BTN,
-                    ID_COPY_SPEC_BTN,
-                    ID_WAKE_BTN,
-                    ID_RESTART_BTN,
-                    ID_SHUTDOWN_BTN,
-                    ID_ABORT_BTN,
-                    ID_SYS_SLEEP_BTN,
-                    ID_SYS_LOGOFF_BTN,
-                    ID_WAKE_ALL_BTN,
-                    ID_SHUT_ALL_BTN,
-                    ID_BROWSE_BTN,
-                    ID_CLEAN_STALE_BTN,
-                    ID_EXPORT_BTN,
-                    ID_OPENLOG_BTN,
-                ] {
-                    let c = GetDlgItem(w, cid);
-                    if c != 0 {
-                        InvalidateRect(c, 0, 1);
-                    }
-                }
+                RedrawWindow(w, 0, 0, 0x0185);
             }
         }
         ID_PORTAL_BROWSER_BTN => {
@@ -16864,7 +16735,7 @@ fn main() {
         SetForegroundWindow(w);
 
         SetTimer(w, 1, 1000, 0);
-        SetTimer(w, 2, 90, 0);
+        SetTimer(w, 2, 16, 0);
 
         let mut msg = [0u64; 8];
         while GetMessageW(msg.as_mut_ptr(), 0, 0, 0) > 0 {
