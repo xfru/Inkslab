@@ -787,9 +787,208 @@ fn unregister_autostart() {
     }
 }
 
+fn client_lab_file() -> PathBuf {
+    let base = std::env::var_os("LOCALAPPDATA")
+        .or_else(|| std::env::var_os("APPDATA"))
+        .map(PathBuf::from)
+        .unwrap_or_else(std::env::temp_dir);
+    let dir = base.join("InksLab");
+    let _ = fs::create_dir_all(&dir);
+    dir.join("client_lab.txt")
+}
+
+fn resolve_client_lab(raw_cfg_lab: &str) -> String {
+    if let Ok(saved) = fs::read_to_string(client_lab_file()) {
+        let t = saved.trim();
+        if !t.is_empty() {
+            return t.to_string();
+        }
+    }
+    raw_cfg_lab
+        .split('|')
+        .map(str::trim)
+        .find(|s| !s.is_empty())
+        .unwrap_or("Lab 1")
+        .to_string()
+}
+
+static PICK_RESULT: AtomicIsize = AtomicIsize::new(-1);
+
+unsafe extern "system" fn lab_picker_proc(w: isize, m: u32, a: usize, b: isize) -> isize {
+    match m {
+        0x0111 => {
+            // WM_COMMAND
+            let id = (a & 0xFFFF) as isize;
+            if id >= 500 {
+                PICK_RESULT.store(id - 500, Ordering::SeqCst);
+                DestroyWindow(w);
+                return 0;
+            }
+            0
+        }
+        WM_CLOSE_OV => {
+            PICK_RESULT.store(-1, Ordering::SeqCst);
+            DestroyWindow(w);
+            0
+        }
+        WM_DESTROY_OV => {
+            PostQuitMessage(0);
+            0
+        }
+        _ => DefWindowProcW(w, m, a, b),
+    }
+}
+
+fn pick_lab_dialog(labs: &[String]) -> Option<String> {
+    if labs.is_empty() {
+        return None;
+    }
+    if labs.len() == 1 {
+        return Some(labs[0].clone());
+    }
+    PICK_RESULT.store(-1, Ordering::SeqCst);
+    unsafe {
+        let inst = GetModuleHandleW(0);
+        let cls = wide("InksLabLabPicker");
+        let wc = WndClassW {
+            style: 0x0003,
+            proc: lab_picker_proc,
+            extra: 0,
+            window: 0,
+            instance: inst,
+            icon: 0,
+            cursor: LoadCursorW(0, 32512),
+            brush: CreateSolidBrush(0x00F5_F4F4),
+            menu: 0,
+            name: cls.as_ptr(),
+        };
+        RegisterClassW(&wc);
+
+        let count = labs.len().min(16);
+        let cols = if count > 6 { 2 } else { 1 };
+        let rows = count.div_ceil(cols);
+        let ww = if cols == 2 { 480 } else { 340 };
+        let wh = 120 + (rows as i32) * 44;
+        let sx = (GetSystemMetrics(0) - ww) / 2;
+        let sy = (GetSystemMetrics(1) - wh) / 2;
+
+        let hw = CreateWindowExW(
+            0x0000_0008,
+            cls.as_ptr(),
+            wide("Pilih Ruangan Lab — InksLab").as_ptr(),
+            0x00C8_0000 | 0x1000_0000, // WS_CAPTION | WS_SYSMENU | WS_VISIBLE
+            sx.max(20),
+            sy.max(20),
+            ww,
+            wh,
+            0,
+            0,
+            inst,
+            0,
+        );
+        if hw == 0 {
+            return Some(labs[0].clone());
+        }
+        let font = CreateFontW(
+            -15,
+            0,
+            0,
+            0,
+            600,
+            0,
+            0,
+            0,
+            1,
+            0,
+            0,
+            5,
+            0,
+            wide("Segoe UI").as_ptr(),
+        );
+        let lbl = CreateWindowExW(
+            0,
+            wide("STATIC").as_ptr(),
+            wide("Pilih ruangan Lab untuk komputer ini:").as_ptr(),
+            0x5000_0000,
+            18,
+            14,
+            ww - 44,
+            24,
+            hw,
+            0,
+            inst,
+            0,
+        );
+        if lbl != 0 && font != 0 {
+            let _ = PostMessageW(lbl, 0x0030, font as usize, 1);
+        }
+        let bw = if cols == 2 { 206 } else { ww - 48 };
+        for (i, name) in labs.iter().take(count).enumerate() {
+            let c = (i % cols) as i32;
+            let r = (i / cols) as i32;
+            let bx = 18 + c * (bw + 12);
+            let by = 48 + r * 44;
+            let btn = CreateWindowExW(
+                0,
+                wide("BUTTON").as_ptr(),
+                wide(name).as_ptr(),
+                0x5001_0000, // WS_CHILD | WS_VISIBLE | WS_TABSTOP
+                bx,
+                by,
+                bw,
+                36,
+                hw,
+                (500 + i) as isize,
+                inst,
+                0,
+            );
+            if btn != 0 && font != 0 {
+                let _ = PostMessageW(btn, 0x0030, font as usize, 1);
+            }
+        }
+        ShowWindow(hw, 5);
+        UpdateWindow(hw);
+        SetForegroundWindow(hw);
+        let mut msg = [0u64; 8];
+        while GetMessageW(msg.as_mut_ptr(), 0, 0, 0) > 0 {
+            TranslateMessage(msg.as_ptr());
+            DispatchMessageW(msg.as_ptr());
+        }
+        if font != 0 {
+            DeleteObject(font);
+        }
+    }
+    let idx = PICK_RESULT.load(Ordering::SeqCst);
+    if idx >= 0 && (idx as usize) < labs.len() {
+        Some(labs[idx as usize].clone())
+    } else {
+        None
+    }
+}
+
 fn run_self_installer(current_exe: &Path, cfg: &ClientBundleConfig) {
     let pc = computer_name();
     let target = install_target_path();
+
+    // Jika Superadmin mengonfigurasi beberapa Lab (mis. 7 Lab), tampilkan pemilih Lab 1-klik
+    let labs: Vec<String> = cfg
+        .lab_name
+        .split('|')
+        .map(str::trim)
+        .filter(|s| !s.is_empty())
+        .map(str::to_string)
+        .collect();
+    let chosen_lab = if labs.len() > 1 {
+        let Some(picked) = pick_lab_dialog(&labs) else {
+            return;
+        };
+        let _ = fs::write(client_lab_file(), &picked);
+        picked
+    } else {
+        let single = labs.first().cloned().unwrap_or_else(|| "Lab 1".to_string());
+        let _ = fs::write(client_lab_file(), &single);
+        single
+    };
 
     // Hentikan agen lama (termasuk LabNexa-Agent.exe lama) agar file diganti bersih
     let _ = Command::new("taskkill")
@@ -865,7 +1064,7 @@ fn run_self_installer(current_exe: &Path, cfg: &ClientBundleConfig) {
              • Auto-Start     : {}\n\
              • Status Agen    : {}\n\n\
              Agen akan terus mengirim laporan otomatis setiap 2 detik (LAN TCP :47822 + cadangan HTTP :8080).",
-            cfg.lab_name,
+            chosen_lab,
             target.display(),
             if autostart_ok { "Aktif saat Windows menyala" } else { "Perlu izin Admin" },
             if spawned { "Berjalan di latar belakang" } else { "Menunggu restart" }
@@ -2649,7 +2848,7 @@ fn main() {
 
         let fields = [
             pc.clone(),
-            cfg.lab_name.clone(),
+            resolve_client_lab(&cfg.lab_name),
             stamp.to_string(),
             net.ip,
             net.mac,

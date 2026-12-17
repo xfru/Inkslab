@@ -14,6 +14,37 @@ use std::{
 };
 
 #[derive(Clone, Debug, Default)]
+pub struct UserAccount {
+    pub username: String,
+    pub role: String,         // "SUPERADMIN" | "TEKNISI" | "GURU"
+    pub assigned_lab: String, // kosong untuk SUPERADMIN/TEKNISI; nama Lab untuk GURU
+    pub salt: String,
+    pub pw_hash: String,
+}
+
+/// Mengurai input jumlah lab (mis. "7" -> ["Lab 1", ..., "Lab 7"])
+/// atau daftar nama lab dipisah koma/garis (mis. "Lab TKJ 1, Lab RPL 1").
+pub fn parse_labs_spec(raw: &str) -> Vec<String> {
+    let t = raw.trim();
+    if let Ok(n) = t.parse::<usize>() {
+        let cnt = n.clamp(1, 30);
+        return (1..=cnt).map(|i| format!("Lab {i}")).collect();
+    }
+    let mut out = Vec::new();
+    for part in t.split([',', '|', ';']) {
+        let p = part.trim();
+        if !p.is_empty() && !out.iter().any(|x: &String| x.eq_ignore_ascii_case(p)) {
+            out.push(p.to_string());
+        }
+    }
+    if out.is_empty() {
+        vec!["Lab 1".to_string()]
+    } else {
+        out
+    }
+}
+
+#[derive(Clone, Debug, Default)]
 pub struct AdminConfig {
     pub lab_name: String,
     pub secret_key: String,
@@ -31,6 +62,8 @@ pub struct AdminConfig {
     pub portal_allowed_exts: String,
     pub portal_show_list: bool,
     pub portal_allow_resubmit: bool,
+    pub lab_list: Vec<String>,
+    pub users: Vec<UserAccount>,
 }
 
 const ADMIN_CFG_OBF_KEY: &[u8] = b"LabNexa-v2-AdminConfig-LocalSeal-2026";
@@ -125,12 +158,93 @@ impl AdminConfig {
                 .unwrap_or_default(),
             portal_show_list: lines.get(14).map(|s| s.trim() != "0").unwrap_or(true),
             portal_allow_resubmit: lines.get(15).map(|s| s.trim() != "0").unwrap_or(true),
+            lab_list: {
+                let raw_l = lines.get(16).map(|s| s.trim()).unwrap_or("");
+                if !raw_l.is_empty() {
+                    parse_labs_spec(raw_l)
+                } else if !lines[0].trim().is_empty() {
+                    parse_labs_spec(lines[0].trim())
+                } else {
+                    vec!["Lab 1".to_string()]
+                }
+            },
+            users: {
+                let mut ulist = Vec::new();
+                if let Some(raw_u) = lines.get(17) {
+                    for entry in raw_u.trim().split(';') {
+                        let p: Vec<&str> = entry.split('|').collect();
+                        if p.len() >= 5 && !p[0].trim().is_empty() {
+                            ulist.push(UserAccount {
+                                username: p[0].trim().to_string(),
+                                role: p[1].trim().to_ascii_uppercase(),
+                                assigned_lab: p[2].trim().to_string(),
+                                salt: p[3].trim().to_string(),
+                                pw_hash: p[4].trim().to_string(),
+                            });
+                        }
+                    }
+                }
+                ulist
+            },
         })
     }
 
+    pub fn authenticate(&self, username: &str, password: &str) -> Option<(String, String, String)> {
+        let u = username.trim().to_ascii_lowercase();
+        // Superadmin (username kosong, "admin", atau "superadmin")
+        if (u.is_empty() || u == "admin" || u == "superadmin") && self.verify_password(password) {
+            return Some((
+                "Superadmin".to_string(),
+                "SUPERADMIN".to_string(),
+                String::new(),
+            ));
+        }
+        // Cek akun Teknisi Lab / Guru Lab
+        for acc in &self.users {
+            if acc.username.eq_ignore_ascii_case(username.trim())
+                && hash_password(&acc.salt, password) == acc.pw_hash
+            {
+                return Some((
+                    acc.username.clone(),
+                    acc.role.clone(),
+                    acc.assigned_lab.clone(),
+                ));
+            }
+        }
+        None
+    }
+
+    pub fn labs_serialized(&self) -> String {
+        if self.lab_list.is_empty() {
+            if self.lab_name.trim().is_empty() {
+                "Lab 1".to_string()
+            } else {
+                self.lab_name.trim().to_string()
+            }
+        } else {
+            self.lab_list.join("|")
+        }
+    }
+
     pub fn save(&self) -> std::io::Result<()> {
+        let labs_line = self.labs_serialized();
+        let users_line: String = self
+            .users
+            .iter()
+            .map(|u| {
+                format!(
+                    "{}|{}|{}|{}|{}",
+                    u.username.replace(['|', ';', '\r', '\n'], ""),
+                    u.role.replace(['|', ';', '\r', '\n'], ""),
+                    u.assigned_lab.replace(['|', ';', '\r', '\n'], ""),
+                    u.salt,
+                    u.pw_hash
+                )
+            })
+            .collect::<Vec<_>>()
+            .join(";");
         let plain = format!(
-            "{}\n{}\n{}\n{}\n{}\n{}\n{}\n{}\n{}\n{}\n{}\n{}\n{}\n{}\n{}\n{}",
+            "{}\n{}\n{}\n{}\n{}\n{}\n{}\n{}\n{}\n{}\n{}\n{}\n{}\n{}\n{}\n{}\n{}\n{}",
             self.lab_name.replace(['\r', '\n'], " ").trim(),
             self.secret_key.replace(['\r', '\n'], " ").trim(),
             self.password_salt.replace(['\r', '\n'], " ").trim(),
@@ -155,6 +269,8 @@ impl AdminConfig {
             self.portal_allowed_exts.replace(['\r', '\n'], " ").trim(),
             if self.portal_show_list { "1" } else { "0" },
             if self.portal_allow_resubmit { "1" } else { "0" },
+            labs_line,
+            users_line,
         );
         let enc = xor_stream(ADMIN_CFG_OBF_KEY, plain.as_bytes());
         fs::write(Self::config_path(), enc)

@@ -733,6 +733,8 @@ const ID_SET_COPY_INSTALL: i32 = 227;
 const ID_INL_BLOCK_EDIT: i32 = 228;
 const ID_INL_BLOCK_ON: i32 = 229;
 const ID_INL_BLOCK_OFF: i32 = 230;
+const ID_LAB_BACK_ALL: i32 = 231;
+const ID_SET_MANAGE_LABS: i32 = 232;
 const ID_BCAST_SRC_BASE: i32 = 900;
 
 // Remote Screen Viewer Modal Control IDs
@@ -1094,6 +1096,10 @@ struct UiState {
     btn_anim: HashMap<i32, f32>,
     btn_click_id: i32,
     btn_click_anim: f32,
+    current_user: String,
+    current_role: String, // "SUPERADMIN" | "TEKNISI" | "GURU"
+    locked_lab: String,
+    lab_cards_rects: Vec<(String, Rect)>,
 }
 
 thread_local! {
@@ -1253,6 +1259,10 @@ thread_local! {
         btn_anim: HashMap::new(),
         btn_click_id: 0,
         btn_click_anim: 0.0,
+        current_user: "Superadmin".to_string(),
+        current_role: "SUPERADMIN".to_string(),
+        locked_lab: String::new(),
+        lab_cards_rects: Vec::new(),
     });
 }
 
@@ -2756,7 +2766,7 @@ fn button_variant(id: i32) -> BtnVariant {
         | ID_DASH_SC_PORTAL | ID_DASH_SC_HIST | ID_HIST_FLAG_BTN | ID_HIST_EXPORT_BTN
         | ID_MENU_APP_CTRL | ID_MENU_SCHEDULE | ID_MENU_HW_HIST | ID_MENU_AUDIT | ID_MENU_USERS
         | ID_MENU_ABOUT | ID_MENU_GUIDE | ID_MENU_MOBILE_PWA | ID_MON_MAP_BTN
-        | ID_SET_COPY_INSTALL => BtnVariant::SoftTintPill,
+        | ID_SET_COPY_INSTALL | ID_LAB_BACK_ALL | ID_SET_MANAGE_LABS => BtnVariant::SoftTintPill,
         ID_ABORT_BTN | ID_SHUT_ALL_BTN | ID_SHUTDOWN_BTN | ID_HIST_CLEAR_BTN | ID_INL_BLOCK_ON => {
             BtnVariant::DangerOutlinePill
         }
@@ -6379,25 +6389,29 @@ fn show_custom_modal(
 }
 
 /// Alur Setup Pertama Kali atau Login Admin yang melindungi akses Dashboard.
-fn authenticate_admin_flow() -> Option<AdminConfig> {
+fn authenticate_admin_flow() -> Option<(AdminConfig, String, String, String)> {
     if let Some(cfg) = AdminConfig::load() {
         let mut err = String::new();
         loop {
-            let (res, pwd, _, _) = show_custom_modal(
+            let lab_cnt = cfg.lab_list.len().max(1);
+            let (res, user_in, pwd, _) = show_custom_modal(
                 0,
                 ModalKind::LoginAdmin,
-                "Masuk Admin InksLab",
+                "Masuk InksLab (Multi-Lab)",
                 &format!(
-                    "Ruang Utama: {}  •  Masukkan password untuk membuka kendali",
-                    cfg.lab_name
+                    "{} Lab Terdaftar  •  Masuk sebagai Superadmin, Teknisi Lab, atau Guru Lab",
+                    lab_cnt
                 ),
-                &[(
-                    "Password Admin / Operator",
-                    "",
-                    "Masukkan password admin...",
-                    true,
-                )],
-                "Masuk Dashboard",
+                &[
+                    (
+                        "Username (kosongkan untuk Superadmin, atau ketik akun Teknisi/Guru)",
+                        "admin",
+                        "admin / teknisi1 / guru_lab1...",
+                        false,
+                    ),
+                    ("Password Akun", "", "Masukkan password...", true),
+                ],
+                "Masuk InksLab",
                 None,
                 "Keluar",
                 &err,
@@ -6405,10 +6419,10 @@ fn authenticate_admin_flow() -> Option<AdminConfig> {
             if res != 1 {
                 return None;
             }
-            if cfg.verify_password(&pwd) {
-                return Some(cfg);
+            if let Some((uname, role, assigned_lab)) = cfg.authenticate(&user_in, &pwd) {
+                return Some((cfg, uname, role, assigned_lab));
             }
-            err = "Password tidak cocok. Silakan coba kembali.".into();
+            err = "Username atau password tidak cocok. Silakan coba kembali.".into();
         }
     } else {
         let mut err = String::new();
@@ -6416,25 +6430,25 @@ fn authenticate_admin_flow() -> Option<AdminConfig> {
             let (res, lab_or_code, pwd1, pwd2) = show_custom_modal(
                 0,
                 ModalKind::SetupAdmin,
-                "Pengaturan Awal Admin InksLab",
-                "Buat password admin & Kunci Lab otomatis (atau tempel Kode Impor Admin)",
+                "Pengaturan Awal Superadmin InksLab",
+                "Tentukan jumlah lab (mis. 7) atau daftar nama lab & buat password Superadmin",
                 &[
                     (
-                        "Nama Laboratorium Utama (atau tempel Kode LNXKEY2-... untuk Impor)",
-                        "Lab Komputer 1",
-                        "Contoh: Lab Komputer 1 atau LNXKEY2-...",
+                        "Jumlah Lab (mis. 7) atau Daftar Nama Lab dipisah koma (atau Kode LNXKEY2-...)",
+                        "7",
+                        "Contoh: 7  atau  Lab TKJ 1, Lab RPL 1, Lab MM 1...",
                         false,
                     ),
                     (
-                        "Buat Password Admin (minimal 4 karakter)",
+                        "Buat Password Superadmin (minimal 4 karakter)",
                         "",
-                        "Password untuk mengunci aplikasi Master...",
+                        "Password Superadmin...",
                         true,
                     ),
                     (
-                        "Konfirmasi Password Admin",
+                        "Konfirmasi Password Superadmin",
                         "",
-                        "Ulangi password admin...",
+                        "Ulangi password Superadmin...",
                         true,
                     ),
                 ],
@@ -6447,11 +6461,11 @@ fn authenticate_admin_flow() -> Option<AdminConfig> {
                 return None;
             }
             if lab_or_code.trim().is_empty() {
-                err = "Nama laboratorium tidak boleh kosong.".into();
+                err = "Jumlah atau nama laboratorium tidak boleh kosong.".into();
                 continue;
             }
             if pwd1.len() < 4 {
-                err = "Password admin minimal 4 karakter.".into();
+                err = "Password Superadmin minimal 4 karakter.".into();
                 continue;
             }
             if pwd1 != pwd2 {
@@ -6469,8 +6483,9 @@ fn authenticate_admin_flow() -> Option<AdminConfig> {
             let cfg = if let Some((imp_lab, imp_secret, imp_host, imp_folder)) =
                 import_admin_transfer_code(&lab_or_code)
             {
+                let labs = parse_labs_spec(&imp_lab);
                 AdminConfig {
-                    lab_name: imp_lab,
+                    lab_name: labs.first().cloned().unwrap_or_else(|| "Lab 1".into()),
                     secret_key: imp_secret,
                     password_salt: salt,
                     password_hash: pwd_hash,
@@ -6486,14 +6501,17 @@ fn authenticate_admin_flow() -> Option<AdminConfig> {
                     portal_allowed_exts: String::new(),
                     portal_show_list: true,
                     portal_allow_resubmit: true,
+                    lab_list: labs,
+                    users: Vec::new(),
                 }
             } else {
                 let legacy_folder = fs::read_to_string(local("InksLab-folder.txt"))
                     .unwrap_or_default()
                     .trim()
                     .to_string();
+                let labs = parse_labs_spec(&lab_or_code);
                 AdminConfig {
-                    lab_name: lab_or_code.trim().to_string(),
+                    lab_name: labs.first().cloned().unwrap_or_else(|| "Lab 1".into()),
                     secret_key: generate_lab_key(),
                     password_salt: salt,
                     password_hash: pwd_hash,
@@ -6509,11 +6527,18 @@ fn authenticate_admin_flow() -> Option<AdminConfig> {
                     portal_allowed_exts: String::new(),
                     portal_show_list: true,
                     portal_allow_resubmit: true,
+                    lab_list: labs,
+                    users: Vec::new(),
                 }
             };
 
             let _ = cfg.save();
-            return Some(cfg);
+            return Some((
+                cfg,
+                "Superadmin".to_string(),
+                "SUPERADMIN".to_string(),
+                String::new(),
+            ));
         }
     }
 }
@@ -7519,18 +7544,43 @@ fn paint_dashboard(w: H) {
         } else {
             format!("Mode SMB • Sync {sync_clock}{mode_suffix}")
         };
-        let (lab_view_mode, portal_subtab, settings_subtab, sched_time, sched_action, nav_sidebar) =
-            STATE.with(|st| {
-                let s = st.borrow();
-                (
-                    s.lab_view_mode,
-                    s.portal_subtab,
-                    s.settings_subtab,
-                    s.sched_time.clone(),
-                    s.sched_action.clone(),
-                    s.nav_sidebar,
-                )
-            });
+        let (
+            lab_view_mode,
+            portal_subtab,
+            settings_subtab,
+            sched_time,
+            sched_action,
+            nav_sidebar,
+            cur_role,
+            cur_lab,
+            cfg_labs,
+        ) = STATE.with(|st| {
+            let s = st.borrow();
+            (
+                s.lab_view_mode,
+                s.portal_subtab,
+                s.settings_subtab,
+                s.sched_time.clone(),
+                s.sched_action.clone(),
+                s.nav_sidebar,
+                s.current_role.clone(),
+                s.selected_lab.clone(),
+                s.admin_cfg.lab_list.clone(),
+            )
+        });
+        let in_lab_overview = page == 1 && cur_lab.is_empty() && cur_role != "GURU";
+        let page1_title = if in_lab_overview {
+            format!("Daftar Lab ({} Lab)", cfg_labs.len().max(1))
+        } else {
+            format!(
+                "Ruang Lab  /  {}",
+                if cur_lab.is_empty() {
+                    "Semua Lab"
+                } else {
+                    &cur_lab
+                }
+            )
+        };
 
         let (page_title, page_sub) = match page {
             0 => (
@@ -7539,8 +7589,12 @@ fn paint_dashboard(w: H) {
                     .to_string(),
             ),
             1 => (
-                "Ruang Lab",
-                format!("Pilih PC di kiri untuk kendali cepat di panel kanan · Klik ganda untuk Remote  ·  {lan_tag}"),
+                page1_title.as_str(),
+                if in_lab_overview {
+                    format!("Klik salah satu kartu Lab di bawah untuk masuk ke Ruang Lab tersebut  ·  {lan_tag}")
+                } else {
+                    format!("Aksi kendali hanya berlaku di lab ini · Klik PC di kiri untuk kendali kanan  ·  {lan_tag}")
+                },
             ),
             3 => (
                 "Tugas & Materi",
@@ -8031,217 +8085,329 @@ fn paint_dashboard(w: H) {
                 }
             }
             1 => {
-                // --- PAGE 1: RUANG LAB (Unified Grid/Table/Map + Right Inspector Panel) ---
-                draw_elevated_card(mem_dc, m.toolbar_card, card_r, t.surface);
-                draw_elevated_card(mem_dc, m.table_card, card_r, t.surface);
-
-                if lab_view_mode == 1 {
-                    let s_pill_h = m.search_pill.bottom - m.search_pill.top;
-                    draw_rounded_box(mem_dc, m.search_pill, scale(8), t.pale, None);
-                    draw_search_magnifier(
-                        mem_dc,
-                        m.search_pill.left + scale(16),
-                        m.search_pill.top + s_pill_h / 2 - scale(1),
-                        scale(5),
-                        t.muted,
-                    );
-                    draw_rounded_box(mem_dc, m.segment_pill, scale(8), t.pale, None);
-                }
-
-                // Right Inspector Panel Card
-                let ic = m.lab_inspector_card;
-                draw_elevated_card(mem_dc, ic, card_r, t.surface);
-                if let Some(ref r) = sel_pc {
-                    SelectObject(mem_dc, f_h2);
-                    SetTextColor(mem_dc, t.text);
-                    let mut r_name = Rect {
-                        left: ic.left + scale(16),
-                        top: ic.top + scale(14),
-                        right: ic.right - scale(86),
-                        bottom: ic.top + scale(38),
-                    };
-                    DrawTextW(
-                        mem_dc,
-                        wide(&r.pc).as_ptr(),
-                        -1,
-                        &mut r_name,
-                        DT_LEFT | DT_VCENTER | DT_SINGLELINE | DT_END_ELLIPSIS,
-                    );
-
-                    // Online/Offline pill badge
-                    let badge_rc = Rect {
-                        left: ic.right - scale(80),
-                        top: ic.top + scale(16),
-                        right: ic.right - scale(16),
-                        bottom: ic.top + scale(36),
-                    };
-                    let (bbg, bfg, btxt) = if r.is_online {
-                        (t.green_bg, t.green, "Online")
-                    } else {
-                        (t.red_bg, t.red, "Offline")
-                    };
-                    draw_rounded_box(mem_dc, badge_rc, scale(6), bbg, None);
-                    SelectObject(mem_dc, f_micro);
-                    SetTextColor(mem_dc, bfg);
-                    let mut btr = badge_rc;
-                    DrawTextW(
-                        mem_dc,
-                        wide(btxt).as_ptr(),
-                        -1,
-                        &mut btr,
-                        DT_CENTER | DT_VCENTER | DT_SINGLELINE,
-                    );
-
-                    SelectObject(mem_dc, f_micro);
-                    SetTextColor(mem_dc, t.muted);
-                    let mut r_meta = Rect {
-                        left: ic.left + scale(16),
-                        top: ic.top + scale(38),
-                        right: ic.right - scale(16),
-                        bottom: ic.top + scale(56),
-                    };
-                    DrawTextW(
-                        mem_dc,
-                        wide(&format!("{} · {} · {}", r.lab, r.user, r.ip)).as_ptr(),
-                        -1,
-                        &mut r_meta,
-                        DT_LEFT | DT_VCENTER | DT_SINGLELINE | DT_END_ELLIPSIS,
-                    );
-
-                    // Compact telemetry bars (CPU, RAM, Disk)
-                    let disk_used = if r.disk_free_pct_ok {
-                        100u32.saturating_sub(r.disk_free_pct.min(100))
-                    } else {
-                        0
-                    };
-                    let cpu_col = if r.cpu_load >= 85 {
-                        t.red
-                    } else if r.cpu_load >= 60 {
-                        t.orange
-                    } else {
-                        t.green
-                    };
-                    let ram_col = if r.ram_load >= 85 {
-                        t.red
-                    } else if r.ram_load >= 60 {
-                        t.orange
-                    } else {
-                        t.green
-                    };
-                    let disk_col = if r.disk_free_pct_ok && r.disk_free_pct < 12 {
-                        t.red
-                    } else if r.disk_free_pct_ok && r.disk_free_pct < 25 {
-                        t.orange
-                    } else {
-                        t.green
-                    };
-                    let bars = [
-                        ("CPU", format!("{}%", r.cpu_load), r.cpu_load, cpu_col),
-                        (
-                            "RAM",
-                            format!("{}% ({} GB)", r.ram_load, r.ram_total_str),
-                            r.ram_load,
-                            ram_col,
-                        ),
-                        (
-                            "Disk C:",
-                            format!("{}% bebas", r.disk_free_pct),
-                            disk_used,
-                            disk_col,
-                        ),
-                    ];
-                    for (bi, (blbl, bval, bpct, bcol)) in bars.iter().enumerate() {
-                        let by = ic.top + scale(68) + bi as i32 * scale(34);
-                        SelectObject(mem_dc, f_micro);
-                        SetTextColor(mem_dc, t.muted);
-                        let mut rl = Rect {
-                            left: ic.left + scale(16),
-                            top: by,
-                            right: ic.left + scale(90),
-                            bottom: by + scale(15),
+                // --- PAGE 1: DAFTAR LAB (7 Kartu Lab) ATAU RUANG LAB TERPADU ---
+                if in_lab_overview {
+                    let area_left = m.toolbar_card.left;
+                    let area_top = m.toolbar_card.top;
+                    let area_w = (m.toolbar_card.right - m.toolbar_card.left).max(scale(400));
+                    let cols = if area_w >= scale(860) { 3 } else { 2 };
+                    let cgap = scale(14);
+                    let card_w = (area_w - cgap * (cols - 1)) / cols;
+                    let card_h = scale(148);
+                    let mut rects: Vec<(String, Rect)> = Vec::new();
+                    for (idx, lname) in cfg_labs.iter().enumerate() {
+                        let col = (idx as i32) % cols;
+                        let row = (idx as i32) / cols;
+                        let cx = area_left + col * (card_w + cgap);
+                        let cy = area_top + row * (card_h + cgap);
+                        if cy + card_h > ch - scale(12) {
+                            break;
+                        }
+                        let lrc = Rect {
+                            left: cx,
+                            top: cy,
+                            right: cx + card_w,
+                            bottom: cy + card_h,
                         };
-                        DrawTextW(
-                            mem_dc,
-                            wide(blbl).as_ptr(),
-                            -1,
-                            &mut rl,
-                            DT_LEFT | DT_VCENTER | DT_SINGLELINE,
-                        );
+                        rects.push((lname.clone(), lrc));
+                        draw_elevated_card(mem_dc, lrc, card_r, t.surface);
+
+                        // Hitung PC per lab
+                        let mut l_on = 0usize;
+                        let mut l_off = 0usize;
+                        let mut l_warn = 0usize;
+                        for r in &rows_snapshot {
+                            if r.lab.eq_ignore_ascii_case(lname) {
+                                if r.is_online {
+                                    l_on += 1;
+                                    if r.has_issue {
+                                        l_warn += 1;
+                                    }
+                                } else {
+                                    l_off += 1;
+                                }
+                            }
+                        }
+
+                        SelectObject(mem_dc, f_h2);
                         SetTextColor(mem_dc, t.text);
-                        let mut rv = Rect {
-                            left: ic.left + scale(90),
-                            top: by,
-                            right: ic.right - scale(16),
-                            bottom: by + scale(15),
+                        let mut r_ln = Rect {
+                            left: lrc.left + scale(18),
+                            top: lrc.top + scale(16),
+                            right: lrc.right - scale(18),
+                            bottom: lrc.top + scale(42),
                         };
                         DrawTextW(
                             mem_dc,
-                            wide(bval).as_ptr(),
+                            wide(lname).as_ptr(),
                             -1,
-                            &mut rv,
-                            DT_RIGHT | DT_VCENTER | DT_SINGLELINE | DT_END_ELLIPSIS,
+                            &mut r_ln,
+                            DT_LEFT | DT_VCENTER | DT_SINGLELINE | DT_END_ELLIPSIS,
                         );
-                        draw_gauge_bar(
+
+                        // 3 semantic pills: Online (Green) | Offline (Red) | Peringatan (Yellow)
+                        let py = lrc.top + scale(52);
+                        let ph = scale(24);
+                        let mut px = lrc.left + scale(18);
+                        for (ptxt, pbg, pfg) in [
+                            (format!("{l_on} Online"), t.green_bg, t.green),
+                            (format!("{l_off} Offline"), t.red_bg, t.red),
+                            (format!("{l_warn} Cek"), t.orange_bg, t.orange),
+                        ] {
+                            let pw = scale(76);
+                            let prc = Rect {
+                                left: px,
+                                top: py,
+                                right: px + pw,
+                                bottom: py + ph,
+                            };
+                            draw_rounded_box(mem_dc, prc, scale(6), pbg, None);
+                            SelectObject(mem_dc, f_micro);
+                            SetTextColor(mem_dc, pfg);
+                            let mut ptr = prc;
+                            DrawTextW(
+                                mem_dc,
+                                wide(&ptxt).as_ptr(),
+                                -1,
+                                &mut ptr,
+                                DT_CENTER | DT_VCENTER | DT_SINGLELINE,
+                            );
+                            px += pw + scale(6);
+                        }
+
+                        // "Masuk Lab ->" button look at bottom of card
+                        let brc = Rect {
+                            left: lrc.left + scale(18),
+                            top: lrc.bottom - scale(44),
+                            right: lrc.right - scale(18),
+                            bottom: lrc.bottom - scale(14),
+                        };
+                        draw_rounded_box(mem_dc, brc, scale(8), t.blue, None);
+                        SelectObject(mem_dc, f_med);
+                        SetTextColor(mem_dc, COL_WHITE);
+                        let mut btr = brc;
+                        DrawTextW(
                             mem_dc,
-                            Rect {
-                                left: ic.left + scale(16),
-                                top: by + scale(18),
-                                right: ic.right - scale(16),
-                                bottom: by + scale(25),
-                            },
-                            *bpct,
-                            *bcol,
-                            t.line,
+                            wide("Masuk Lab  →").as_ptr(),
+                            -1,
+                            &mut btr,
+                            DT_CENTER | DT_VCENTER | DT_SINGLELINE,
                         );
                     }
-
-                    // Section caption above action buttons
-                    SelectObject(mem_dc, f_micro);
-                    SetTextColor(mem_dc, t.muted);
-                    let mut r_act = Rect {
-                        left: ic.left + scale(16),
-                        top: ic.top + scale(178),
-                        right: ic.right - scale(16),
-                        bottom: ic.top + scale(198),
-                    };
-                    DrawTextW(
-                        mem_dc,
-                        wide("KENDALI PC TERPILIH").as_ptr(),
-                        -1,
-                        &mut r_act,
-                        DT_LEFT | DT_VCENTER | DT_SINGLELINE,
-                    );
+                    STATE.with(|st| st.borrow_mut().lab_cards_rects = rects);
                 } else {
-                    SelectObject(mem_dc, f_h2);
-                    SetTextColor(mem_dc, t.text);
-                    let mut r_eh = Rect {
-                        left: ic.left + scale(16),
-                        top: ic.top + scale(18),
-                        right: ic.right - scale(16),
-                        bottom: ic.top + scale(42),
-                    };
-                    DrawTextW(
-                        mem_dc,
-                        wide("Panel Kendali PC").as_ptr(),
-                        -1,
-                        &mut r_eh,
-                        DT_LEFT | DT_VCENTER | DT_SINGLELINE,
-                    );
-                    SelectObject(mem_dc, f_reg);
-                    SetTextColor(mem_dc, t.muted);
-                    let mut r_eb = Rect {
-                        left: ic.left + scale(16),
-                        top: ic.top + scale(48),
-                        right: ic.right - scale(16),
-                        bottom: ic.top + scale(150),
-                    };
-                    DrawTextW(
+                    STATE.with(|st| st.borrow_mut().lab_cards_rects.clear());
+                    draw_elevated_card(mem_dc, m.toolbar_card, card_r, t.surface);
+                    draw_elevated_card(mem_dc, m.table_card, card_r, t.surface);
+
+                    if lab_view_mode == 1 {
+                        let s_pill_h = m.search_pill.bottom - m.search_pill.top;
+                        draw_rounded_box(mem_dc, m.search_pill, scale(8), t.pale, None);
+                        draw_search_magnifier(
+                            mem_dc,
+                            m.search_pill.left + scale(16),
+                            m.search_pill.top + s_pill_h / 2 - scale(1),
+                            scale(5),
+                            t.muted,
+                        );
+                        draw_rounded_box(mem_dc, m.segment_pill, scale(8), t.pale, None);
+                    }
+
+                    // Right Inspector Panel Card
+                    let ic = m.lab_inspector_card;
+                    draw_elevated_card(mem_dc, ic, card_r, t.surface);
+                    if let Some(ref r) = sel_pc {
+                        SelectObject(mem_dc, f_h2);
+                        SetTextColor(mem_dc, t.text);
+                        let mut r_name = Rect {
+                            left: ic.left + scale(16),
+                            top: ic.top + scale(14),
+                            right: ic.right - scale(86),
+                            bottom: ic.top + scale(38),
+                        };
+                        DrawTextW(
+                            mem_dc,
+                            wide(&r.pc).as_ptr(),
+                            -1,
+                            &mut r_name,
+                            DT_LEFT | DT_VCENTER | DT_SINGLELINE | DT_END_ELLIPSIS,
+                        );
+
+                        // Online/Offline pill badge
+                        let badge_rc = Rect {
+                            left: ic.right - scale(80),
+                            top: ic.top + scale(16),
+                            right: ic.right - scale(16),
+                            bottom: ic.top + scale(36),
+                        };
+                        let (bbg, bfg, btxt) = if r.is_online {
+                            (t.green_bg, t.green, "Online")
+                        } else {
+                            (t.red_bg, t.red, "Offline")
+                        };
+                        draw_rounded_box(mem_dc, badge_rc, scale(6), bbg, None);
+                        SelectObject(mem_dc, f_micro);
+                        SetTextColor(mem_dc, bfg);
+                        let mut btr = badge_rc;
+                        DrawTextW(
+                            mem_dc,
+                            wide(btxt).as_ptr(),
+                            -1,
+                            &mut btr,
+                            DT_CENTER | DT_VCENTER | DT_SINGLELINE,
+                        );
+
+                        SelectObject(mem_dc, f_micro);
+                        SetTextColor(mem_dc, t.muted);
+                        let mut r_meta = Rect {
+                            left: ic.left + scale(16),
+                            top: ic.top + scale(38),
+                            right: ic.right - scale(16),
+                            bottom: ic.top + scale(56),
+                        };
+                        DrawTextW(
+                            mem_dc,
+                            wide(&format!("{} · {} · {}", r.lab, r.user, r.ip)).as_ptr(),
+                            -1,
+                            &mut r_meta,
+                            DT_LEFT | DT_VCENTER | DT_SINGLELINE | DT_END_ELLIPSIS,
+                        );
+
+                        // Compact telemetry bars (CPU, RAM, Disk)
+                        let disk_used = if r.disk_free_pct_ok {
+                            100u32.saturating_sub(r.disk_free_pct.min(100))
+                        } else {
+                            0
+                        };
+                        let cpu_col = if r.cpu_load >= 85 {
+                            t.red
+                        } else if r.cpu_load >= 60 {
+                            t.orange
+                        } else {
+                            t.green
+                        };
+                        let ram_col = if r.ram_load >= 85 {
+                            t.red
+                        } else if r.ram_load >= 60 {
+                            t.orange
+                        } else {
+                            t.green
+                        };
+                        let disk_col = if r.disk_free_pct_ok && r.disk_free_pct < 12 {
+                            t.red
+                        } else if r.disk_free_pct_ok && r.disk_free_pct < 25 {
+                            t.orange
+                        } else {
+                            t.green
+                        };
+                        let bars = [
+                            ("CPU", format!("{}%", r.cpu_load), r.cpu_load, cpu_col),
+                            (
+                                "RAM",
+                                format!("{}% ({} GB)", r.ram_load, r.ram_total_str),
+                                r.ram_load,
+                                ram_col,
+                            ),
+                            (
+                                "Disk C:",
+                                format!("{}% bebas", r.disk_free_pct),
+                                disk_used,
+                                disk_col,
+                            ),
+                        ];
+                        for (bi, (blbl, bval, bpct, bcol)) in bars.iter().enumerate() {
+                            let by = ic.top + scale(68) + bi as i32 * scale(34);
+                            SelectObject(mem_dc, f_micro);
+                            SetTextColor(mem_dc, t.muted);
+                            let mut rl = Rect {
+                                left: ic.left + scale(16),
+                                top: by,
+                                right: ic.left + scale(90),
+                                bottom: by + scale(15),
+                            };
+                            DrawTextW(
+                                mem_dc,
+                                wide(blbl).as_ptr(),
+                                -1,
+                                &mut rl,
+                                DT_LEFT | DT_VCENTER | DT_SINGLELINE,
+                            );
+                            SetTextColor(mem_dc, t.text);
+                            let mut rv = Rect {
+                                left: ic.left + scale(90),
+                                top: by,
+                                right: ic.right - scale(16),
+                                bottom: by + scale(15),
+                            };
+                            DrawTextW(
+                                mem_dc,
+                                wide(bval).as_ptr(),
+                                -1,
+                                &mut rv,
+                                DT_RIGHT | DT_VCENTER | DT_SINGLELINE | DT_END_ELLIPSIS,
+                            );
+                            draw_gauge_bar(
+                                mem_dc,
+                                Rect {
+                                    left: ic.left + scale(16),
+                                    top: by + scale(18),
+                                    right: ic.right - scale(16),
+                                    bottom: by + scale(25),
+                                },
+                                *bpct,
+                                *bcol,
+                                t.line,
+                            );
+                        }
+
+                        // Section caption above action buttons
+                        SelectObject(mem_dc, f_micro);
+                        SetTextColor(mem_dc, t.muted);
+                        let mut r_act = Rect {
+                            left: ic.left + scale(16),
+                            top: ic.top + scale(178),
+                            right: ic.right - scale(16),
+                            bottom: ic.top + scale(198),
+                        };
+                        DrawTextW(
+                            mem_dc,
+                            wide("KENDALI PC TERPILIH").as_ptr(),
+                            -1,
+                            &mut r_act,
+                            DT_LEFT | DT_VCENTER | DT_SINGLELINE,
+                        );
+                    } else {
+                        SelectObject(mem_dc, f_h2);
+                        SetTextColor(mem_dc, t.text);
+                        let mut r_eh = Rect {
+                            left: ic.left + scale(16),
+                            top: ic.top + scale(18),
+                            right: ic.right - scale(16),
+                            bottom: ic.top + scale(42),
+                        };
+                        DrawTextW(
+                            mem_dc,
+                            wide("Panel Kendali PC").as_ptr(),
+                            -1,
+                            &mut r_eh,
+                            DT_LEFT | DT_VCENTER | DT_SINGLELINE,
+                        );
+                        SelectObject(mem_dc, f_reg);
+                        SetTextColor(mem_dc, t.muted);
+                        let mut r_eb = Rect {
+                            left: ic.left + scale(16),
+                            top: ic.top + scale(48),
+                            right: ic.right - scale(16),
+                            bottom: ic.top + scale(150),
+                        };
+                        DrawTextW(
                         mem_dc,
                         wide("Klik salah satu PC di sebelah kiri untuk melihat status CPU/RAM dan mengendalikannya.\n\nKlik ganda pada PC untuk langsung membuka Tampil Layar & Remote.").as_ptr(),
                         -1,
                         &mut r_eb,
                         DT_LEFT | DT_WORDBREAK,
                     );
+                    }
                 }
             }
             2 => {
@@ -13182,54 +13348,227 @@ fn show_audit_log_dialog(w: H) {
     }
 }
 
-fn show_users_dialog(w: H) {
-    let (lab, key_code, users_lines) = STATE.with(|st| {
+fn open_manage_labs_modal(w: H) {
+    let (is_super, cur_spec) = STATE.with(|st| {
         let s = st.borrow();
-        let code = export_admin_transfer_code(
-            &s.admin_cfg.lab_name,
-            &s.admin_cfg.secret_key,
-            &s.admin_cfg.master_host_hint,
-            &s.admin_cfg.shared_folder,
-        );
-        let ul: Vec<String> = s
-            .rows
-            .iter()
-            .filter(|r| r.is_online)
-            .take(20)
-            .map(|r| {
-                format!(
-                    "• {}  →  User: {}  ({} · {})",
-                    r.pc,
-                    if r.user.trim().is_empty() {
-                        "-"
-                    } else {
-                        r.user.trim()
-                    },
-                    r.lab,
-                    r.ip
-                )
-            })
-            .collect();
-        (s.admin_cfg.lab_name.clone(), code, ul)
+        (
+            s.current_role == "SUPERADMIN",
+            s.admin_cfg.lab_list.join(", "),
+        )
     });
-    let client_sec = if users_lines.is_empty() {
-        "Belum ada PC klien Online saat ini.".to_string()
-    } else {
-        users_lines.join("\n")
-    };
-    let msg = format!(
-        "Pengguna & Hak Akses InksLab\n\n\
-         • Admin Aktif : Operator Lab ({lab})\n\
-         • Keamanan    : HMAC-SHA256 & Kode Kunci Admin aktif\n\n\
-         Pengguna Windows Aktif di PC Klien ({}):\n{}\n\n\
-         Salin Kode Kunci Admin (LNXKEY2-...) untuk menambahkan PC Guru/Teknisi lain?",
-        users_lines.len(),
-        client_sec
+    if !is_super {
+        dialog(
+            w,
+            "Hanya Superadmin yang dapat mengubah jumlah atau daftar Lab.",
+            0x30,
+        );
+        return;
+    }
+    let (res, spec, _, _) = show_custom_modal(
+        w,
+        ModalKind::SendMessage,
+        "Atur Jumlah / Daftar Laboratorium",
+        "Ketik angka jumlah lab (mis. 7) atau daftar nama lab dipisah koma (mis. Lab TKJ 1, Lab RPL 1)",
+        &[(
+            "Jumlah Lab atau Daftar Nama Lab",
+            &cur_spec,
+            "Contoh: 7  atau  Lab 1, Lab 2, Lab 3, Lab 4, Lab 5, Lab 6, Lab 7",
+            false,
+        )],
+        "Simpan Daftar Lab",
+        None,
+        "Batal",
+        "",
     );
-    if dialog(w, &msg, 0x44) == 6 {
-        let _ = copy_to_clipboard(w, &key_code);
-        record_audit_log("Menyalin Kode Kunci Admin untuk operator lain");
-        dialog(w, "Kode Kunci Admin berhasil disalin ke Clipboard.", 0x40);
+    if res != 1 || spec.trim().is_empty() {
+        return;
+    }
+    let new_labs = parse_labs_spec(&spec);
+    let (labs_ser, cfg_clone, ph_opt) = STATE.with(|st| {
+        let mut s = st.borrow_mut();
+        s.admin_cfg.lab_list = new_labs.clone();
+        if let Some(first) = new_labs.first() {
+            s.admin_cfg.lab_name = first.clone();
+        }
+        let _ = s.admin_cfg.save();
+        (
+            s.admin_cfg.labs_serialized(),
+            s.admin_cfg.clone(),
+            s.portal_hub.clone(),
+        )
+    });
+    // Perbarui daftar lab di installer /install secara otomatis
+    if let Some(ph) = ph_opt {
+        if let Some(tpl) = locate_agent_template() {
+            let all_ips = detect_all_local_ipv4();
+            let host = if !all_ips.is_empty() {
+                all_ips.join(",")
+            } else {
+                cfg_clone.master_host_hint.clone()
+            };
+            set_installer_source(
+                &ph,
+                tpl,
+                ClientBundleConfig {
+                    lab_name: labs_ser,
+                    secret_key: cfg_clone.secret_key,
+                    master_host: host,
+                    shared_folder: cfg_clone.shared_folder,
+                    tcp_port: CONTROL_PORT,
+                },
+            );
+        }
+    }
+    record_audit_log(&format!("Memperbarui daftar Lab ({} lab)", new_labs.len()));
+    refresh(w, false);
+    layout(w);
+    dialog(
+        w,
+        &format!(
+            "Daftar Lab berhasil diperbarui ({} lab):\n{}",
+            new_labs.len(),
+            new_labs.join(", ")
+        ),
+        0x40,
+    );
+}
+
+fn show_users_dialog(w: H) {
+    let (is_super, users, labs_hint) = STATE.with(|st| {
+        let s = st.borrow();
+        (
+            s.current_role == "SUPERADMIN",
+            s.admin_cfg.users.clone(),
+            s.admin_cfg.lab_list.join(", "),
+        )
+    });
+    if !is_super {
+        dialog(
+            w,
+            "Hanya Superadmin yang dapat mengelola akun & peran pengguna.",
+            0x30,
+        );
+        return;
+    }
+    let acc_list = if users.is_empty() {
+        "• admin  →  SUPERADMIN (Semua Lab)\n(Belum ada akun Teknisi Lab / Guru Lab tambahan)"
+            .to_string()
+    } else {
+        let mut lines = vec!["• admin  →  SUPERADMIN (Semua Lab)".to_string()];
+        for u in &users {
+            let scope = if u.role == "GURU" {
+                format!("Lab: {}", u.assigned_lab)
+            } else {
+                "Semua Lab".to_string()
+            };
+            lines.push(format!("• {}  →  {} ({})", u.username, u.role, scope));
+        }
+        lines.join("\n")
+    };
+    let act = dialog_actions(
+        w,
+        "Kelola Akun (Superadmin / Teknisi / Guru Lab)",
+        &format!(
+            "Daftar Akun Terdaftar:\n{acc_list}\n\n\
+             • SUPERADMIN : Akses penuh semua lab & pengaturan inti\n\
+             • TEKNISI    : Semua lab (diagnostik, remote, daya, OTA)\n\
+             • GURU       : Terkunci hanya pada 1 lab miliknya"
+        ),
+        0,
+        "Tambah Akun",
+        "Hapus Akun",
+        "Tutup",
+    );
+    if act == 1 {
+        let (res, uname, pwd, role_spec) = show_custom_modal(
+            w,
+            ModalKind::SetupAdmin,
+            "Tambah Akun Teknisi / Guru Lab",
+            &format!("Lab tersedia: {labs_hint}"),
+            &[
+                (
+                    "Username Baru",
+                    "",
+                    "Contoh: teknisi1 atau guru_lab1",
+                    false,
+                ),
+                (
+                    "Password (minimal 4 karakter)",
+                    "",
+                    "Password akun...",
+                    true,
+                ),
+                (
+                    "Peran: ketik TEKNISI  atau  GURU:<NamaLab>",
+                    "GURU:Lab 1",
+                    "Contoh: TEKNISI  atau  GURU:Lab 1",
+                    false,
+                ),
+            ],
+            "Simpan Akun",
+            None,
+            "Batal",
+            "",
+        );
+        if res == 1 && !uname.trim().is_empty() && pwd.len() >= 4 {
+            let r_trim = role_spec.trim();
+            let (role, assigned) = if r_trim.eq_ignore_ascii_case("TEKNISI") {
+                ("TEKNISI".to_string(), String::new())
+            } else if let Some((_, lb)) = r_trim.split_once(':') {
+                ("GURU".to_string(), lb.trim().to_string())
+            } else {
+                ("GURU".to_string(), r_trim.to_string())
+            };
+            let salt = generate_lab_key();
+            let pw_hash = hash_password(&salt, &pwd);
+            STATE.with(|st| {
+                let mut s = st.borrow_mut();
+                s.admin_cfg
+                    .users
+                    .retain(|u| !u.username.eq_ignore_ascii_case(uname.trim()));
+                s.admin_cfg.users.push(UserAccount {
+                    username: uname.trim().to_string(),
+                    role: role.clone(),
+                    assigned_lab: assigned.clone(),
+                    salt,
+                    pw_hash,
+                });
+                let _ = s.admin_cfg.save();
+            });
+            record_audit_log(&format!("Menambah akun {} ({role})", uname.trim()));
+            dialog(
+                w,
+                &format!("Akun '{}' ({role}) berhasil ditambahkan!", uname.trim()),
+                0x40,
+            );
+        }
+    } else if act == 2 {
+        let (res, uname, _, _) = show_custom_modal(
+            w,
+            ModalKind::SendMessage,
+            "Hapus Akun Operator / Guru Lab",
+            "Masukkan username yang ingin dihapus (akun Superadmin utama tidak dapat dihapus).",
+            &[("Username yang Dihapus", "", "Contoh: guru_lab1", false)],
+            "Hapus Akun",
+            None,
+            "Batal",
+            "",
+        );
+        if res == 1 && !uname.trim().is_empty() {
+            STATE.with(|st| {
+                let mut s = st.borrow_mut();
+                s.admin_cfg
+                    .users
+                    .retain(|u| !u.username.eq_ignore_ascii_case(uname.trim()));
+                let _ = s.admin_cfg.save();
+            });
+            record_audit_log(&format!("Menghapus akun {}", uname.trim()));
+            dialog(
+                w,
+                &format!("Akun '{}' berhasil dihapus.", uname.trim()),
+                0x40,
+            );
+        }
     }
 }
 
@@ -14124,6 +14463,21 @@ fn command(w: H, id: i32, notify_code: usize) {
             set_text(w, ID_INL_BLOCK_EDIT, &doms);
             layout(w);
         }
+        ID_LAB_BACK_ALL => {
+            STATE.with(|st| {
+                let mut s = st.borrow_mut();
+                if s.current_role != "GURU" {
+                    s.selected_lab.clear();
+                    s.selected_idx = None;
+                    s.page_anim = 0.0;
+                }
+            });
+            set_text(w, ID_LAB_DROP_BTN, "Semua lab");
+            trigger_anim(w);
+            refresh(w, false);
+            layout(w);
+        }
+        ID_SET_MANAGE_LABS => open_manage_labs_modal(w),
         ID_LAB_VIEW_GRID | ID_LAB_VIEW_TABLE | ID_LAB_VIEW_MAP => {
             let mode = (id - ID_LAB_VIEW_GRID) as u8;
             STATE.with(|st| {
@@ -14854,7 +15208,7 @@ fn layout(w: H) {
         return;
     }
 
-    let (page, nav_sidebar, lab_view, portal_sub, set_sub) = STATE.with(|st| {
+    let (page, nav_sidebar, lab_view, portal_sub, set_sub, cur_role, cur_lab) = STATE.with(|st| {
         let s = st.borrow();
         (
             s.active_page,
@@ -14862,8 +15216,13 @@ fn layout(w: H) {
             s.lab_view_mode,
             s.portal_subtab,
             s.settings_subtab,
+            s.current_role.clone(),
+            s.selected_lab.clone(),
         )
     });
+    let in_lab_overview = page == 1 && cur_lab.is_empty() && cur_role != "GURU";
+    let in_specific_lab = page == 1 && !in_lab_overview;
+    let is_super = cur_role == "SUPERADMIN";
     let sidebar_w = if nav_sidebar { scale(232) } else { 0 };
     let pad = sidebar_w + scale(22);
     let gap = scale(14);
@@ -15156,16 +15515,24 @@ fn layout(w: H) {
     show_mv(ID_THEME_BTN, true, x_theme, tool_y, icon_sz, icon_sz);
     show_mv(ID_FULLSCREEN_BTN, true, x_fs, tool_y, icon_sz, icon_sz);
 
-    // Clean Page Header Right: ONLY [Semua Lab ⌄]
+    // Clean Page Header Right: [← Semua Lab] (when inside a Lab) + [Semua Lab ⌄] (hidden for GURU)
     let ph_btn_h = scale(36);
     let ph_btn_y = page_hdr.top + (hdr_h - ph_btn_h) / 2;
     let lab_w = scale(156);
     show_mv(
         ID_LAB_DROP_BTN,
-        true,
+        cur_role != "GURU",
         page_hdr.right - lab_w,
         ph_btn_y,
         lab_w,
+        ph_btn_h,
+    );
+    show_mv(
+        ID_LAB_BACK_ALL,
+        in_specific_lab && cur_role != "GURU",
+        page_hdr.right - lab_w - scale(8) - scale(126),
+        ph_btn_y,
+        scale(126),
         ph_btn_h,
     );
 
@@ -15210,12 +15577,12 @@ fn layout(w: H) {
         (ID_LAB_VIEW_TABLE, scale(84)),
         (ID_LAB_VIEW_MAP, scale(90)),
     ] {
-        show_mv(vid, page == 1, lx, pill_y, vw, pill_h);
+        show_mv(vid, in_specific_lab, lx, pill_y, vw, pill_h);
         lx += vw + scale(6);
     }
     show_mv(
         ID_MON_SNAP_ALL_BTN,
-        page == 1 && lab_view != 1,
+        in_specific_lab && lab_view != 1,
         lx + scale(4),
         pill_y,
         scale(106),
@@ -15223,7 +15590,7 @@ fn layout(w: H) {
     );
     show_mv(
         ID_REFRESH_BTN,
-        page == 1 && lab_view == 1,
+        in_specific_lab && lab_view == 1,
         lx + scale(4),
         pill_y,
         scale(104),
@@ -15239,12 +15606,12 @@ fn layout(w: H) {
         (ID_BROADCAST_BTN, scale(122)),
     ] {
         rx -= cw_b;
-        show_mv(cid, page == 1, rx, pill_y, cw_b, pill_h);
+        show_mv(cid, in_specific_lab, rx, pill_y, cw_b, pill_h);
         rx -= scale(6);
     }
 
     // Search & Status Filter (only in Ruang Lab -> Tabel mode)
-    let is_lab_table = page == 1 && lab_view == 1;
+    let is_lab_table = in_specific_lab && lab_view == 1;
     let edit_h = scale(20);
     let s_edit_y = search_pill.top + ((search_pill.bottom - search_pill.top) - edit_h) / 2;
     show_mv(
@@ -15289,7 +15656,7 @@ fn layout(w: H) {
             (dash_left_card.bottom - dash_left_card.top) - scale(60),
         );
         show_mv(ID_MONITOR_GRID, false, 0, 0, 10, 10);
-    } else if page == 1 && lab_view == 1 {
+    } else if in_specific_lab && lab_view == 1 {
         show_mv(
             ID_TABLE_CANVAS,
             true,
@@ -15299,7 +15666,7 @@ fn layout(w: H) {
             (table_card.bottom - table_card.top) - scale(64),
         );
         show_mv(ID_MONITOR_GRID, false, 0, 0, 10, 10);
-    } else if page == 1 {
+    } else if in_specific_lab {
         show_mv(ID_TABLE_CANVAS, false, 0, 0, 10, 10);
         show_mv(
             ID_MONITOR_GRID,
@@ -15328,50 +15695,57 @@ fn layout(w: H) {
     let ibtn_h = scale(36);
     let iy_base = (lab_inspector_card.bottom - scale(16) - (ibtn_h * 5 + igap * 4))
         .max(lab_inspector_card.top + scale(215));
-    show_mv(ID_REMOTE_BTN, page == 1, ix0, iy_base, iw_full, scale(38));
+    show_mv(
+        ID_REMOTE_BTN,
+        in_specific_lab,
+        ix0,
+        iy_base,
+        iw_full,
+        scale(38),
+    );
     let r1 = iy_base + scale(38) + igap;
-    show_mv(ID_LOCK_BTN, page == 1, ix0, r1, iw_half, ibtn_h);
+    show_mv(ID_LOCK_BTN, in_specific_lab, ix0, r1, iw_half, ibtn_h);
     show_mv(
         ID_UNLOCK_BTN,
-        page == 1,
+        in_specific_lab,
         ix0 + iw_half + igap,
         r1,
         iw_half,
         ibtn_h,
     );
     let r2 = r1 + ibtn_h + igap;
-    show_mv(ID_MSG_BTN, page == 1, ix0, r2, iw_half, ibtn_h);
+    show_mv(ID_MSG_BTN, in_specific_lab, ix0, r2, iw_half, ibtn_h);
     show_mv(
         ID_SEND_FILE_BTN,
-        page == 1 || (page == 3 && portal_sub == 1),
-        if page == 1 {
+        in_specific_lab || (page == 3 && portal_sub == 1),
+        if in_specific_lab {
             ix0 + iw_half + igap
         } else {
             portal_status_card.left + scale(18)
         },
-        if page == 1 {
+        if in_specific_lab {
             r2
         } else {
             portal_status_card.top + scale(118)
         },
-        if page == 1 { iw_half } else { scale(196) },
-        if page == 1 { ibtn_h } else { scale(38) },
+        if in_specific_lab { iw_half } else { scale(196) },
+        if in_specific_lab { ibtn_h } else { scale(38) },
     );
     let r3 = r2 + ibtn_h + igap;
-    show_mv(ID_URL_BTN, page == 1, ix0, r3, iw_half, ibtn_h);
+    show_mv(ID_URL_BTN, in_specific_lab, ix0, r3, iw_half, ibtn_h);
     show_mv(
         ID_MENU_APP_CTRL,
-        page == 1,
+        in_specific_lab,
         ix0 + iw_half + igap,
         r3,
         iw_half,
         ibtn_h,
     );
     let r4 = r3 + ibtn_h + igap;
-    show_mv(ID_RESTART_BTN, page == 1, ix0, r4, iw_half, ibtn_h);
+    show_mv(ID_RESTART_BTN, in_specific_lab, ix0, r4, iw_half, ibtn_h);
     show_mv(
         ID_SHUTDOWN_BTN,
-        page == 1,
+        in_specific_lab,
         ix0 + iw_half + igap,
         r4,
         iw_half,
@@ -15602,32 +15976,38 @@ fn layout(w: H) {
         dy_x += bw + scale(8);
     }
 
-    // Sub-tab 3: Sistem & Mobile PWA
+    // Sub-tab 3: Sistem & Mobile PWA (Kelola Lab & Akun khusus Superadmin)
     let mut sy_x1 = sys_sec_card.left + scale(18);
     let sy_y1 = sys_sec_card.top + scale(134);
     for (bid, bw) in [
-        (ID_MENU_MOBILE_PWA, scale(168)),
-        (ID_SYS_COPYKEY_BTN, scale(152)),
-        (ID_SYS_FIREWALL_BTN, scale(148)),
-        (ID_MENU_USERS, scale(132)),
+        (ID_MENU_MOBILE_PWA, scale(152)),
+        (ID_SET_MANAGE_LABS, scale(146)),
+        (ID_MENU_USERS, scale(126)),
+        (ID_SYS_COPYKEY_BTN, scale(136)),
+        (ID_SYS_FIREWALL_BTN, scale(132)),
     ] {
-        if bid == ID_SYS_FIREWALL_BTN {
-            if is_s_inst {
-                show_mv(
-                    bid,
-                    true,
-                    sys_sec_card.left + scale(530),
-                    s0_y,
-                    scale(150),
-                    scale(38),
-                );
-            } else {
-                show_mv(bid, is_s_sys, sy_x1, sy_y1, bw, scale(38));
+        let vis = match bid {
+            ID_SYS_FIREWALL_BTN => {
+                if is_s_inst {
+                    show_mv(
+                        bid,
+                        true,
+                        sys_sec_card.left + scale(530),
+                        s0_y,
+                        scale(150),
+                        scale(38),
+                    );
+                    continue;
+                }
+                is_s_sys && is_super
             }
-        } else {
-            show_mv(bid, is_s_sys, sy_x1, sy_y1, bw, scale(38));
+            ID_SET_MANAGE_LABS | ID_MENU_USERS | ID_SYS_COPYKEY_BTN => is_s_sys && is_super,
+            _ => is_s_sys,
+        };
+        show_mv(bid, vis, sy_x1, sy_y1, bw, scale(38));
+        if vis {
+            sy_x1 += bw + scale(8);
         }
-        sy_x1 += bw + scale(8);
     }
     let mut sy_x2 = sys_smb_card.left + scale(18);
     let sy_y2 = sys_smb_card.top + scale(88);
@@ -15717,6 +16097,8 @@ fn is_pill_button_id(id: i32) -> bool {
             | ID_SET_COPY_INSTALL
             | ID_INL_BLOCK_ON
             | ID_INL_BLOCK_OFF
+            | ID_LAB_BACK_ALL
+            | ID_SET_MANAGE_LABS
             | ID_SYS_FIREWALL_BTN
             | ID_SYS_COPYKEY_BTN
             | ID_SYS_OTA_BTN
@@ -15836,6 +16218,31 @@ unsafe extern "system" fn proc(w: H, m: u32, a: usize, b: H) -> H {
                 STATE.with(|st| st.borrow_mut().active_page = 1);
                 layout(w);
                 set_filter_tab(w, kpi_idx as i32);
+            } else {
+                // Klik pada Kartu Daftar Lab (Page 1 overview) -> langsung Masuk Lab tersebut!
+                let hit_lab = STATE.with(|st| {
+                    let s = st.borrow();
+                    if s.active_page != 1 || !s.selected_lab.is_empty() || s.current_role == "GURU"
+                    {
+                        return None;
+                    }
+                    s.lab_cards_rects
+                        .iter()
+                        .find(|(_, r)| x >= r.left && x <= r.right && y >= r.top && y <= r.bottom)
+                        .map(|(name, _)| name.clone())
+                });
+                if let Some(lname) = hit_lab {
+                    STATE.with(|st| {
+                        let mut s = st.borrow_mut();
+                        s.selected_lab = lname.clone();
+                        s.selected_idx = None;
+                        s.page_anim = 0.0;
+                    });
+                    set_text(w, ID_LAB_DROP_BTN, &lname);
+                    trigger_anim(w);
+                    refresh(w, false);
+                    layout(w);
+                }
             }
         }
         WM_COMMAND => {
@@ -16394,8 +16801,8 @@ fn main() {
             name: rem_cls.as_ptr(),
         });
 
-        // 1. Autentikasi Admin (Setup Awal atau Login Password Admin)
-        let Some(admin_cfg) = authenticate_admin_flow() else {
+        // 1. Autentikasi Multi-Peran (Setup Awal Jumlah Lab atau Login Superadmin / Teknisi / Guru)
+        let Some((admin_cfg, cur_user, cur_role, locked_lab)) = authenticate_admin_flow() else {
             return;
         };
 
@@ -16436,11 +16843,7 @@ fn main() {
                 &p_hub,
                 agent_tpl.clone(),
                 ClientBundleConfig {
-                    lab_name: if admin_cfg.lab_name.trim().is_empty() {
-                        "Lab Komputer".to_string()
-                    } else {
-                        admin_cfg.lab_name.trim().to_string()
-                    },
+                    lab_name: admin_cfg.labs_serialized(),
                     secret_key: admin_cfg.secret_key.clone(),
                     master_host: init_host,
                     shared_folder: admin_cfg.shared_folder.clone(),
@@ -16457,6 +16860,14 @@ fn main() {
         STATE.with(|st| {
             let mut s = st.borrow_mut();
             s.admin_cfg = admin_cfg.clone();
+            s.labs = admin_cfg.lab_list.clone();
+            s.current_user = cur_user.clone();
+            s.current_role = cur_role.clone();
+            s.locked_lab = locked_lab.clone();
+            if cur_role == "GURU" && !locked_lab.is_empty() {
+                s.selected_lab = locked_lab.clone();
+                s.active_page = 1;
+            }
             s.lan_hub = Some(Arc::clone(&hub));
             s.portal_hub = Some(Arc::clone(&p_hub));
             s.seating_pos = load_seating_map();
@@ -16613,6 +17024,8 @@ fn main() {
         add_pill(ID_SET_COPY_INSTALL, "Salin Link");
         add_pill(ID_INL_BLOCK_ON, "Aktifkan Blokir");
         add_pill(ID_INL_BLOCK_OFF, "Buka Semua Situs");
+        add_pill(ID_LAB_BACK_ALL, "← Semua Lab");
+        add_pill(ID_SET_MANAGE_LABS, "Atur Jumlah Lab");
         let ed_pdom = add(
             "EDIT",
             ID_INL_PORTAL_DOM,
