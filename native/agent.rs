@@ -1,4 +1,4 @@
-﻿#![windows_subsystem = "windows"]
+#![windows_subsystem = "windows"]
 mod common;
 use common::*;
 use std::{
@@ -269,6 +269,17 @@ extern "system" {
     fn RoundRect(hdc: isize, l: i32, t: i32, r: i32, b: i32, rw: i32, rh: i32) -> i32;
     fn SetBkMode(hdc: isize, mode: i32) -> i32;
     fn SetTextColor(hdc: isize, color: u32) -> u32;
+    fn BitBlt(
+        hdc_dest: isize,
+        x: i32,
+        y: i32,
+        cx: i32,
+        cy: i32,
+        hdc_src: isize,
+        x1: i32,
+        y1: i32,
+        rop: u32,
+    ) -> i32;
     fn StretchDIBits(
         hdc: isize,
         xd: i32,
@@ -1482,11 +1493,11 @@ fn fetch_broadcast_frame_http(host_port: &str) -> Result<Option<(u32, u32, Vec<u
     let Some(addr) = addrs.into_iter().find(|a| a.is_ipv4()) else {
         return Ok(None);
     };
-    let Ok(mut stream) = TcpStream::connect_timeout(&addr, Duration::from_millis(800)) else {
+    let Ok(mut stream) = TcpStream::connect_timeout(&addr, Duration::from_millis(1500)) else {
         return Ok(None);
     };
-    let _ = stream.set_read_timeout(Some(Duration::from_millis(2000)));
-    let _ = stream.set_write_timeout(Some(Duration::from_millis(800)));
+    let _ = stream.set_read_timeout(Some(Duration::from_millis(4000)));
+    let _ = stream.set_write_timeout(Some(Duration::from_millis(1200)));
     let req = format!(
         "GET /api/broadcast/frame HTTP/1.1\r\nHost: {host_port}\r\nConnection: close\r\n\r\n"
     );
@@ -1513,18 +1524,27 @@ unsafe extern "system" fn bcast_wnd_proc(w: isize, m: u32, a: usize, b: isize) -
     match m {
         WM_ERASEBKGND_OV => 1,
         WM_CLOSE_OV => {
-            if !BCAST_ACTIVE.load(Ordering::Relaxed) {
+            // Selalu izinkan pengguna menutup jendela siaran dengan tombol X
+            BCAST_ACTIVE.store(false, Ordering::SeqCst);
+            DestroyWindow(w);
+            0
+        }
+        0x0100 => {
+            // WM_KEYDOWN: Esc untuk menutup jendela siaran
+            if a == 0x1B {
+                BCAST_ACTIVE.store(false, Ordering::SeqCst);
                 DestroyWindow(w);
             }
             0
         }
         0x8002 => {
+            BCAST_ACTIVE.store(false, Ordering::SeqCst);
             DestroyWindow(w);
             0
         }
         WM_DESTROY_OV => {
-            BCAST_HWND.store(0, Ordering::Relaxed);
-            BCAST_ACTIVE.store(false, Ordering::Relaxed);
+            BCAST_HWND.store(0, Ordering::SeqCst);
+            BCAST_ACTIVE.store(false, Ordering::SeqCst);
             PostQuitMessage(0);
             0
         }
@@ -1537,9 +1557,13 @@ unsafe extern "system" fn bcast_wnd_proc(w: isize, m: u32, a: usize, b: isize) -
             let ch = (rc.bottom - rc.top).max(1);
             let bar_h = 34;
 
-            let bar_br = CreateSolidBrush(0x0031_1E16);
+            let mem_dc = CreateCompatibleDC(hdc);
+            let mem_bmp = CreateCompatibleBitmap(hdc, cw, ch);
+            let old_bmp = SelectObject(mem_dc, mem_bmp);
+
+            let bar_br = CreateSolidBrush(0x0013_1111);
             FillRect(
-                hdc,
+                mem_dc,
                 &Rect {
                     left: 0,
                     top: 0,
@@ -1549,24 +1573,40 @@ unsafe extern "system" fn bcast_wnd_proc(w: isize, m: u32, a: usize, b: isize) -
                 bar_br,
             );
             DeleteObject(bar_br);
-            SetBkMode(hdc, 1);
-            SetTextColor(hdc, 0x00FF_FFFF);
+            SetBkMode(mem_dc, 1);
+            SetTextColor(mem_dc, 0x00FF_FFFF);
             let mut tr = Rect {
                 left: 16,
                 top: 0,
                 right: cw - 16,
                 bottom: bar_h,
             };
-            DrawTextW(
-                hdc,
-                wide("SIARAN LAYAR GURU (HD 1280x720) — InksLab").as_ptr(),
-                -1,
-                &mut tr,
-                0x24,
+
+            let bg_br = CreateSolidBrush(0x000B_0909);
+            FillRect(
+                mem_dc,
+                &Rect {
+                    left: 0,
+                    top: bar_h,
+                    right: cw,
+                    bottom: ch,
+                },
+                bg_br,
             );
+            DeleteObject(bg_br);
 
             let frame_opt = bcast_store().lock().ok().and_then(|g| g.clone());
             if let Some((fw, fh, ref bgr)) = frame_opt {
+                DrawTextW(
+                    mem_dc,
+                    wide(&format!(
+                        "SIARAN LAYAR GURU (Full HD {fw}x{fh}) — InksLab  ·  Tekan Esc atau X untuk menutup"
+                    ))
+                    .as_ptr(),
+                    -1,
+                    &mut tr,
+                    0x24,
+                );
                 let bmi = BitmapInfoHeader {
                     bi_size: std::mem::size_of::<BitmapInfoHeader>() as u32,
                     bi_width: fw as i32,
@@ -1580,13 +1620,27 @@ unsafe extern "system" fn bcast_wnd_proc(w: isize, m: u32, a: usize, b: isize) -
                     bi_clr_used: 0,
                     bi_clr_important: 0,
                 };
-                SetStretchBltMode(hdc, 4); // HALFTONE (HD sharp scaling)
+                // Pertahankan rasio aspek HD agar gambar tajam & tidak gepeng/pecah
+                let avail_w = cw.max(1);
+                let avail_h = (ch - bar_h).max(1);
+                let (dw, dh) = if (fw as i64) * (avail_h as i64) >= (fh as i64) * (avail_w as i64) {
+                    let dw = avail_w;
+                    let dh = ((fh as i64 * avail_w as i64) / (fw as i64).max(1)).max(1) as i32;
+                    (dw, dh)
+                } else {
+                    let dh = avail_h;
+                    let dw = ((fw as i64 * avail_h as i64) / (fh as i64).max(1)).max(1) as i32;
+                    (dw, dh)
+                };
+                let dx = (avail_w - dw) / 2;
+                let dy = bar_h + (avail_h - dh) / 2;
+                SetStretchBltMode(mem_dc, 4); // HALFTONE Full HD sharp scaling
                 StretchDIBits(
-                    hdc,
-                    0,
-                    bar_h,
-                    cw,
-                    (ch - bar_h).max(1),
+                    mem_dc,
+                    dx,
+                    dy,
+                    dw,
+                    dh,
                     0,
                     0,
                     fw as i32,
@@ -1597,18 +1651,13 @@ unsafe extern "system" fn bcast_wnd_proc(w: isize, m: u32, a: usize, b: isize) -
                     0x00CC_0020,
                 );
             } else {
-                let bg_br = CreateSolidBrush(0x0022_140E);
-                FillRect(
-                    hdc,
-                    &Rect {
-                        left: 0,
-                        top: bar_h,
-                        right: cw,
-                        bottom: ch,
-                    },
-                    bg_br,
+                DrawTextW(
+                    mem_dc,
+                    wide("SIARAN LAYAR GURU (Full HD) — InksLab").as_ptr(),
+                    -1,
+                    &mut tr,
+                    0x24,
                 );
-                DeleteObject(bg_br);
                 let mut wr = Rect {
                     left: 20,
                     top: bar_h,
@@ -1616,13 +1665,17 @@ unsafe extern "system" fn bcast_wnd_proc(w: isize, m: u32, a: usize, b: isize) -
                     bottom: ch,
                 };
                 DrawTextW(
-                    hdc,
-                    wide("Menghubungkan ke Siaran Layar HD Guru...").as_ptr(),
+                    mem_dc,
+                    wide("Menghubungkan ke Siaran Layar Full HD Guru...").as_ptr(),
                     -1,
                     &mut wr,
                     0x25,
                 );
             }
+            BitBlt(hdc, 0, 0, cw, ch, mem_dc, 0, 0, 0x00CC_0020);
+            SelectObject(mem_dc, old_bmp);
+            DeleteObject(mem_bmp);
+            DeleteDC(mem_dc);
             EndPaint(w, &ps);
             0
         }
@@ -1722,17 +1775,21 @@ fn show_broadcast_viewer(host_port: &str) {
             };
             RegisterClassW(&wc);
         }
-        let sw = GetSystemMetrics(0).max(800);
-        let sh = GetSystemMetrics(1).max(600);
+        let sw = GetSystemMetrics(0).max(1024);
+        let sh = GetSystemMetrics(1).max(640);
+        let ww = (sw * 88 / 100).max(960);
+        let wh = (sh * 88 / 100).max(580);
+        let wx = (sw - ww) / 2;
+        let wy = (sh - wh) / 2;
         let hw = CreateWindowExW(
-            0x0000_0008, // WS_EX_TOPMOST
+            0, // Normal window (bisa minimize, maximize, resize, & close!)
             cls.as_ptr(),
-            wide("Siaran Layar Guru — InksLab").as_ptr(),
-            0x8000_0000 | 0x1000_0000, // WS_POPUP | WS_VISIBLE
-            0,
-            0,
-            sw,
-            sh,
+            wide("Siaran Layar Guru Full HD — InksLab").as_ptr(),
+            0x00CF_0000 | 0x1000_0000, // WS_OVERLAPPEDWINDOW | WS_VISIBLE
+            wx,
+            wy,
+            ww,
+            wh,
             0,
             0,
             inst,

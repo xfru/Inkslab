@@ -461,6 +461,7 @@ extern "system" {
         usage: u32,
         rop: u32,
     ) -> i32;
+    fn GetPixel(hdc: H, x: i32, y: i32) -> u32;
     fn StretchBlt(
         hdc_dest: H,
         xd: i32,
@@ -4581,7 +4582,15 @@ fn capture_guru_source_hd_bgr(target_hwnd: H, out_w: u16, out_h: u16) -> Option<
                     if pw_ok == 0 {
                         pw_ok = PrintWindow(target_hwnd, win_dc, 0);
                     }
-                    if pw_ok == 0 {
+                    // Verify PrintWindow did not produce a blank black frame; if so, capture region from desktop DC
+                    if pw_ok != 0 {
+                        let sample_px = GetPixel(win_dc, ww / 2, wh / 2);
+                        let sample_tl = GetPixel(win_dc, (ww / 4).max(1), (wh / 4).max(1));
+                        if sample_px == 0 && sample_tl == 0 {
+                            pw_ok =
+                                BitBlt(win_dc, 0, 0, ww, wh, scr_dc, wrc.left, wrc.top, SRCCOPY);
+                        }
+                    } else {
                         pw_ok = BitBlt(win_dc, 0, 0, ww, wh, scr_dc, wrc.left, wrc.top, SRCCOPY);
                     }
                     if pw_ok != 0 {
@@ -4744,8 +4753,15 @@ fn start_screen_broadcast(w: H, target_hwnd: H, source_label: &str) {
     let stop_flag = Arc::new(std::sync::atomic::AtomicBool::new(false));
     STATE.with(|st| st.borrow_mut().broadcast_stop = Some(Arc::clone(&stop_flag)));
 
-    if let Some(bgr) = capture_guru_source_hd_bgr(target_hwnd, 1280, 720) {
-        let enc = encode_bgr_to_rle565(1280, 720, &bgr);
+    // Full HD 1920x1080 native sharp resolution (clamped to screen resolution up to 1920x1080)
+    let (cap_w, cap_h) = unsafe {
+        let sw = GetSystemMetrics(0).clamp(1280, 1920) as u16;
+        let sh = GetSystemMetrics(1).clamp(720, 1080) as u16;
+        (sw, sh)
+    };
+
+    if let Some(bgr) = capture_guru_source_hd_bgr(target_hwnd, cap_w, cap_h) {
+        let enc = encode_bgr_to_rle565(cap_w, cap_h, &bgr);
         set_broadcast_frame(&ph, true, Some(enc));
     } else {
         set_broadcast_frame(&ph, true, None);
@@ -4755,11 +4771,11 @@ fn start_screen_broadcast(w: H, target_hwnd: H, source_label: &str) {
     let stop_bg = Arc::clone(&stop_flag);
     std::thread::spawn(move || {
         while !stop_bg.load(std::sync::atomic::Ordering::Relaxed) {
-            if let Some(bgr) = capture_guru_source_hd_bgr(target_hwnd, 1280, 720) {
-                let enc = encode_bgr_to_rle565(1280, 720, &bgr);
+            if let Some(bgr) = capture_guru_source_hd_bgr(target_hwnd, cap_w, cap_h) {
+                let enc = encode_bgr_to_rle565(cap_w, cap_h, &bgr);
                 set_broadcast_frame(&ph_bg, true, Some(enc));
             }
-            std::thread::sleep(std::time::Duration::from_millis(200));
+            std::thread::sleep(std::time::Duration::from_millis(180));
         }
         set_broadcast_frame(&ph_bg, false, None);
     });
@@ -4779,7 +4795,7 @@ fn start_screen_broadcast(w: H, target_hwnd: H, source_label: &str) {
         "Siaran Layar HD Aktif",
         &format!(
             "Sumber Siaran : {source_label}\n\
-             Resolusi HD   : 1280×720 (~5 FPS LAN)\n\
+             Resolusi HD   : {cap_w}×{cap_h} Full HD (~5 FPS LAN)\n\
              PC Online     : {} komputer menerima otomatis\n\
              Pratinjau Web : http://{ip}:{port}/live\n\n\
              Klik 'Hentikan Siaran' di toolbar Ruang Lab kapan saja untuk berhenti.",

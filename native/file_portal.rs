@@ -1,4 +1,4 @@
-﻿use crate::common::*;
+use crate::common::*;
 use crate::lan_server::LanHub;
 use std::{
     collections::HashMap,
@@ -924,7 +924,7 @@ canvas{max-width:100%;max-height:100%;background:#111113;border-radius:8px;box-s
 #msg{position:absolute;color:#a1a1aa;font-size:14px}
 button,.btn,.tab{transition:all .22s cubic-bezier(.22,1,.36,1)!important}button:active,.btn:active,.tab:active{transform:scale(.97)!important}body,.card,.panel{transition:background-color .28s ease,color .28s ease,border-color .28s ease!important}</style></head><body>
 <header>
-  <div class="brand"><span class="dot"></span> InksLab · Siaran Layar Guru HD (1280×720)</div>
+  <div class="brand"><span class="dot"></span> InksLab · Siaran Layar Guru Full HD</div>
   <div id="st" class="pill">Menghubungkan...</div>
 </header>
 <main><div id="msg">Menunggu frame siaran HD dari PC Guru...</div><canvas id="cv" width="1280" height="720"></canvas></main>
