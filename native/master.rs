@@ -5614,7 +5614,7 @@ unsafe extern "system" fn remote_modal_proc(w: H, m: u32, a: usize, b: H) -> H {
                         InvalidateRect(btn, 0, 0);
                     }
                     KillTimer(w, 77);
-                    SetTimer(w, 77, if on { 700 } else { 2500 }, 0);
+                    SetTimer(w, 77, if on { 450 } else { 2000 }, 0);
                     if on {
                         if let Some(ref lh) = lh_opt {
                             LanHub::enqueue_command(lh, &pc, "SCREEN", "1");
@@ -14199,7 +14199,7 @@ fn command(w: H, id: i32, notify_code: usize) {
             } else {
                 (dom_raw.trim().to_string(), 8080)
             };
-            let new_cfg = STATE.with(|st| {
+            let (ph_opt, lh_opt, pcfg, final_dom, online_pcs) = STATE.with(|st| {
                 let mut s = st.borrow_mut();
                 if !dom.is_empty() {
                     s.admin_cfg.portal_domain = dom;
@@ -14212,15 +14212,75 @@ fn command(w: H, id: i32, notify_code: usize) {
                     s.admin_cfg.portal_dir = dir_raw.trim().to_string();
                 }
                 let _ = s.admin_cfg.save();
-                (s.portal_hub.clone(), portal_config_from_admin(&s.admin_cfg))
+                let pcs: Vec<String> = s
+                    .rows
+                    .iter()
+                    .filter(|r| r.is_online)
+                    .map(|r| r.pc.clone())
+                    .collect();
+                (
+                    s.portal_hub.clone(),
+                    s.lan_hub.clone(),
+                    portal_config_from_admin(&s.admin_cfg),
+                    s.admin_cfg.portal_domain.clone(),
+                    pcs,
+                )
             });
-            if let Some(ph) = new_cfg.0 {
-                let _ = start_or_update_portal(ph, new_cfg.1);
+            if let Some(ph) = ph_opt {
+                let _ = start_or_update_portal(ph, pcfg);
+            }
+            // Petakan domain lokal di PC Guru (hosts) + broadcast HOSTS ke semua PC siswa online
+            let local_ip = detect_local_ipv4().unwrap_or_else(|| "127.0.0.1".into());
+            let mut local_hosts_ok = false;
+            let hosts_path = PathBuf::from(r"C:\Windows\System32\drivers\etc\hosts");
+            if let Ok(existing) = fs::read_to_string(&hosts_path) {
+                let mut out = String::new();
+                for line in existing.lines() {
+                    if !line.contains("# InksLab-Portal") && !line.contains("# LabNexa-Portal") {
+                        out.push_str(line);
+                        out.push_str("\r\n");
+                    }
+                }
+                out.push_str(&format!("127.0.0.1 {final_dom} # InksLab-Portal\r\n"));
+                if fs::write(&hosts_path, out).is_ok() {
+                    local_hosts_ok = true;
+                    let _ = std::process::Command::new("ipconfig")
+                        .arg("/flushdns")
+                        .spawn();
+                }
+            }
+            if !local_hosts_ok {
+                // Minta izin Admin (UAC) otomatis untuk menulis hosts di PC Guru agar domain lokal langsung bisa dibuka
+                let ps_cmd = format!(
+                    "-NoProfile -WindowStyle Hidden -Command \"$p='C:\\Windows\\System32\\drivers\\etc\\hosts'; $c=(Get-Content $p | Where-Object {{ $_ -notmatch 'InksLab-Portal|LabNexa-Portal' }}); $c += '127.0.0.1 {final_dom} # InksLab-Portal'; Set-Content -Path $p -Value $c -Encoding ascii; ipconfig /flushdns\""
+                );
+                unsafe {
+                    ShellExecuteW(
+                        w,
+                        wide("runas").as_ptr(),
+                        wide("powershell.exe").as_ptr(),
+                        wide(&ps_cmd).as_ptr() as usize,
+                        0,
+                        0,
+                    );
+                }
+            }
+            if let Some(lh) = lh_opt {
+                let hosts_payload = format!("{final_dom},{local_ip}");
+                for pc in &online_pcs {
+                    LanHub::enqueue_command(&lh, pc, "HOSTS", &hosts_payload);
+                }
             }
             refresh(w, false);
             dialog(
                 w,
-                "Pengaturan Portal Tugas berhasil disimpan dan diterapkan.",
+                &format!(
+                    "Pengaturan Portal Tugas berhasil disimpan & domain lokal diterapkan!\n\n\
+                     • Domain Lokal : http://{final_dom}:{port}\n\
+                     • Alamat IP    : http://{local_ip}:{port}\n\
+                     • Disinkron ke : {} PC siswa online",
+                    online_pcs.len()
+                ),
                 0x40,
             );
         }

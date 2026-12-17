@@ -192,31 +192,56 @@ pub struct ClientActivity {
 }
 
 pub fn is_flagged_activity(app: &str, title: &str) -> bool {
-    let hay = format!(
-        "{} {}",
-        app.to_ascii_lowercase(),
-        title.to_ascii_lowercase()
-    );
-    const KEYWORDS: &[&str] = &[
+    let app_l = app.to_ascii_lowercase();
+    let title_l = title.to_ascii_lowercase();
+    // Jangan pernah menandai aplikasi InksLab, portal lokal, atau sistem sendiri sebagai pelanggaran
+    if app_l.contains("inkslab")
+        || title_l.contains("inkslab")
+        || title_l.contains("localhost")
+        || title_l.contains("127.0.0.1")
+        || title_l.contains(":8080")
+        || title_l.contains("portal tugas")
+        || title_l.contains("siaran layar")
+    {
+        return false;
+    }
+    let is_browser = ["chrome", "msedge", "firefox", "opera", "brave", "vivaldi"]
+        .iter()
+        .any(|b| app_l.contains(b));
+    let is_game_exe = [
+        "roblox",
+        "valorant",
+        "steam",
+        "minecraft",
+        "epicgames",
+        "genshin",
+        "dota",
+        "cs2",
+    ]
+    .iter()
+    .any(|g| app_l.contains(g));
+    if is_game_exe {
+        return true;
+    }
+    if !is_browser {
+        return false;
+    }
+    const WEB_KEYWORDS: &[&str] = &[
         "youtube",
         "tiktok",
         "instagram",
         "facebook",
         "netflix",
         "roblox",
-        "steam",
-        "valorant",
-        "minecraft",
-        "mobile legends",
         "poki",
         "crazygames",
         "friv",
         "twitch",
         "discord",
-        "slot",
-        "judi",
+        "judi online",
+        "slot gacor",
     ];
-    KEYWORDS.iter().any(|k| hay.contains(k))
+    WEB_KEYWORDS.iter().any(|k| title_l.contains(k))
 }
 
 pub struct LanHub {

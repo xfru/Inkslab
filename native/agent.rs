@@ -1390,7 +1390,7 @@ fn execute_remote_input(payload: &str) {
     const MOUSEEVENTF_RIGHTDOWN: u32 = 0x0008;
     const MOUSEEVENTF_RIGHTUP: u32 = 0x0010;
     const MOUSEEVENTF_WHEEL: u32 = 0x0800;
-    const MOUSEEVENTF_ABSOLUTE: u32 = 0x8000;
+    const MOUSEEVENTF_ABSOLUTE: u32 = 0x8000 | 0x4000; // ABSOLUTE | VIRTUALDESK
     const KEYEVENTF_KEYUP: u32 = 0x0002;
     const KEYEVENTF_UNICODE: u32 = 0x0004;
 
@@ -2014,6 +2014,10 @@ fn execute_verified_command(action: &str, payload: &str) {
                         let mut out = lines.join("\r\n");
                         out.push_str("\r\n");
                         let _ = fs::write(&hosts_path, out);
+                        let _ = Command::new("ipconfig")
+                            .arg("/flushdns")
+                            .creation_flags(CREATE_NO_WINDOW)
+                            .spawn();
                     }
                 }
             }

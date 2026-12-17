@@ -1,4 +1,4 @@
-use crate::common::*;
+﻿use crate::common::*;
 use crate::lan_server::LanHub;
 use std::{
     collections::HashMap,
@@ -936,16 +936,16 @@ function decodeLNXB(buf){
   const w=u[4]|(u[5]<<8),h=u[6]|(u[7]<<8);
   const img=ctx.createImageData(w,h),d=img.data;
   let i=8,p=0,tot=w*h;
-  while(i<u.length&&p<tot){
-    const c=u[i++];
-    if(c&0x80){
-      const n=(c&0x7f)+1;
+  while(i+1<u.length&&p<tot){
+    const hdr=u[i]|(u[i+1]<<8);i+=2;
+    if(hdr&0x8000){
+      const n=(hdr&0x7fff)+1;
       if(i+1>=u.length)break;
       const v=u[i]|(u[i+1]<<8);i+=2;
       const r=((v>>11)&31)*255/31|0,g=((v>>5)&63)*255/63|0,b=(v&31)*255/31|0;
       for(let k=0;k<n&&p<tot;k++,p++){const o=p*4;d[o]=r;d[o+1]=g;d[o+2]=b;d[o+3]=255;}
     }else{
-      const n=(c&0x7f)+1;
+      const n=(hdr&0x7fff)+1;
       for(let k=0;k<n&&p<tot&&i+1<u.length;k++,p++){
         const v=u[i]|(u[i+1]<<8);i+=2;
         const o=p*4;d[o]=((v>>11)&31)*255/31|0;d[o+1]=((v>>5)&63)*255/63|0;d[o+2]=(v&31)*255/31|0;d[o+3]=255;
@@ -1807,546 +1807,433 @@ const PORTAL_HTML: &str = r##"<!DOCTYPE html>
 <head>
 <meta charset="UTF-8">
 <meta name="viewport" content="width=device-width, initial-scale=1.0">
-<title>InksLab • Portal Pengumpulan Tugas Lokal</title>
+<title>InksLab · Portal Tugas & Materi</title>
 <style>
   :root {
-    --primary: #111113;
-    --primary-hover: #3B63E0;
-    --text: #1E2746;
-    --slate: #647192;
-    --muted: #93A0BD;
-    --pale: #F0F0F2;
-    --field-bg: #F2F5FB;
     --bg: #F4F4F5;
     --surface: #FFFFFF;
+    --surface-2: #FAFAFA;
+    --pale: #F0F0F2;
+    --line: #E4E4E7;
+    --text: #09090B;
+    --muted: #52525B;
+    --primary: #111113;
+    --primary-h: #27272A;
+    --ok: #16A34A;
     --ok-bg: #DCFCE7;
-    --ok-fg: #16A34A;
+    --warn: #D97706;
+    --warn-bg: #FEF3C7;
+    --err: #DC2626;
     --err-bg: #FEE2E2;
-    --err-fg: #E5485B;
-    --shadow: 0 4px 20px rgba(24, 39, 75, 0.045);
-    --r-card: 12px;
-    --r-ctrl: 8px;
+    --shadow: 0 1px 3px rgba(0,0,0,.05), 0 8px 24px rgba(0,0,0,.04);
   }
   body.dark {
-    --text: #EEF3FF;
-    --slate: #A4B2CD;
-    --muted: #7C8BAA;
-    --pale: #243659;
-    --field-bg: #1F2A44;
-    --bg: #0D1323;
-    --surface: #171F33;
-    --ok-bg: #163D34;
-    --ok-fg: #34D3AE;
-    --err-bg: #3D1F28;
-    --err-fg: #F87A8A;
-    --shadow: 0 4px 24px rgba(0, 0, 0, 0.28);
+    --bg: #09090B;
+    --surface: #141417;
+    --surface-2: #1B1B1F;
+    --pale: #232329;
+    --line: #27272A;
+    --text: #FAFAFA;
+    --muted: #A1A1AA;
+    --primary: #FAFAFA;
+    --primary-h: #E4E4E7;
+    --ok: #22C55E;
+    --ok-bg: #143322;
+    --warn: #FACC15;
+    --warn-bg: #3B2E0D;
+    --err: #EF4444;
+    --err-bg: #3F1518;
+    --shadow: 0 1px 3px rgba(0,0,0,.3), 0 12px 28px rgba(0,0,0,.35);
   }
   * { box-sizing: border-box; margin: 0; padding: 0; }
-  input, button, textarea { appearance: none; -webkit-appearance: none; outline: none; font-family: inherit; }
-  input:focus-visible, button:focus-visible { box-shadow: 0 0 0 2px rgba(83,125,248,.35); }
   body {
     font-family: 'Plus Jakarta Sans', 'Segoe UI', system-ui, -apple-system, sans-serif;
     background: var(--bg);
     color: var(--text);
     min-height: 100vh;
-    padding: 24px 18px 44px;
-    transition: background .18s, color .18s;
+    padding: 20px 16px 48px;
+    transition: background .25s ease, color .25s ease;
   }
-  .wrap { max-width: 1060px; margin: 0 auto; }
-  .header {
+  .wrap { max-width: 1120px; margin: 0 auto; }
+  .topbar {
     background: var(--surface);
-    border: none;
-    border-radius: var(--r-card);
-    padding: 16px 22px;
+    border: 1px solid var(--line);
+    border-radius: 12px;
+    padding: 14px 20px;
     display: flex;
     align-items: center;
     justify-content: space-between;
-    gap: 16px;
+    gap: 14px;
+    flex-wrap: wrap;
     box-shadow: var(--shadow);
     margin-bottom: 18px;
-    flex-wrap: wrap;
   }
-  .brand { display: flex; align-items: center; gap: 13px; }
-  .logo-svg { width: 40px; height: 40px; flex: none; }
-  .brand h1 { font-size: 18px; font-weight: 700; letter-spacing: -0.3px; }
-  .brand p { font-size: 12.5px; color: var(--slate); margin-top: 2px; }
-  .hdr-right { display: flex; align-items: center; gap: 10px; flex-wrap: wrap; }
-  .badge-priv {
-    background: var(--ok-bg); color: var(--ok-fg);
-    padding: 8px 14px; border-radius: var(--r-ctrl); font-size: 12px; font-weight: 600;
-    display: inline-flex; align-items: center; gap: 7px; border: none;
+  .brand { display: flex; align-items: center; gap: 12px; }
+  .logo {
+    width: 40px; height: 40px; border-radius: 10px;
+    background: #111113; color: #fff;
+    display: grid; place-items: center; position: relative;
+    font-weight: 800; font-size: 15px; letter-spacing: -.5px;
   }
-  .btn-theme {
-    width: 36px; height: 36px; border: none; border-radius: var(--r-ctrl);
-    background: var(--field-bg); color: var(--slate); cursor: pointer;
-    display: inline-grid; place-items: center; transition: .15s;
+  .logo::after {
+    content: ""; position: absolute; top: 6px; right: 6px;
+    width: 7px; height: 7px; border-radius: 50%;
+    background: #22C55E; box-shadow: 0 0 8px #22C55E;
   }
-  .btn-theme:hover { background: var(--pale); color: var(--primary); }
-  .grid {
-    display: grid;
-    grid-template-columns: 1.05fr 1.15fr;
-    gap: 18px;
-    align-items: start;
+  .brand-title { font-size: 16px; font-weight: 800; letter-spacing: -.3px; }
+  .brand-sub { font-size: 12px; color: var(--muted); margin-top: 2px; }
+  .top-right { display: flex; align-items: center; gap: 8px; flex-wrap: wrap; }
+  .badge {
+    display: inline-flex; align-items: center; gap: 6px;
+    padding: 6px 12px; border-radius: 8px; font-size: 12px; font-weight: 700;
   }
-  @media (max-width: 820px) { .grid { grid-template-columns: 1fr; } }
+  .badge-ok { background: var(--ok-bg); color: var(--ok); }
+  .badge-warn { background: var(--warn-bg); color: var(--warn); }
+  .badge-err { background: var(--err-bg); color: var(--err); }
+  .btn-icon {
+    height: 34px; padding: 0 12px; border-radius: 8px;
+    border: 1px solid var(--line); background: var(--surface-2); color: var(--text);
+    font-size: 12px; font-weight: 700; cursor: pointer;
+    display: inline-flex; align-items: center; gap: 6px;
+    transition: all .2s cubic-bezier(.22,1,.36,1);
+  }
+  .btn-icon:hover { background: var(--pale); transform: translateY(-1px); }
+  .btn-icon:active { transform: scale(.97); }
+  .tabs {
+    display: inline-flex; gap: 6px; padding: 5px;
+    background: var(--surface); border: 1px solid var(--line);
+    border-radius: 10px; margin-bottom: 18px;
+  }
+  .tab {
+    border: none; background: transparent; color: var(--muted);
+    padding: 9px 18px; border-radius: 7px; font-size: 13px; font-weight: 700;
+    cursor: pointer; transition: all .2s cubic-bezier(.22,1,.36,1);
+  }
+  .tab.active { background: var(--primary); color: var(--surface); }
+  body.dark .tab.active { color: #09090B; }
+  .grid { display: grid; grid-template-columns: 1.15fr .85fr; gap: 18px; align-items: start; }
+  @media (max-width: 860px) { .grid { grid-template-columns: 1fr; } }
   .card {
-    background: var(--surface);
-    border: none;
-    border-radius: var(--r-card);
-    padding: 24px;
-    box-shadow: var(--shadow);
+    background: var(--surface); border: 1px solid var(--line);
+    border-radius: 12px; padding: 22px; box-shadow: var(--shadow);
   }
-  .card-title {
-    font-size: 16px; font-weight: 700; margin-bottom: 4px;
-    display: flex; align-items: center; gap: 9px;
+  .card-hdr { display: flex; align-items: flex-start; justify-content: space-between; gap: 10px; margin-bottom: 16px; }
+  .card-title { font-size: 16px; font-weight: 800; letter-spacing: -.2px; }
+  .card-desc { font-size: 12.5px; color: var(--muted); margin-top: 3px; line-height: 1.45; }
+  .field { margin-bottom: 14px; }
+  .field label { display: block; font-size: 12px; font-weight: 700; color: var(--text); margin-bottom: 6px; }
+  .inp, .sel {
+    width: 100%; height: 42px; padding: 0 14px; border-radius: 8px;
+    border: 1px solid var(--line); background: var(--surface-2); color: var(--text);
+    font-size: 13.5px; font-family: inherit; outline: none;
+    transition: border-color .18s, box-shadow .18s, background .18s;
   }
-  .card-sub { font-size: 12.5px; color: var(--slate); margin-bottom: 20px; }
-  .field { margin-bottom: 15px; }
-  .field label {
-    display: block; font-size: 12px; font-weight: 600; color: var(--slate); margin-bottom: 6px;
-  }
-  .input {
-    width: 100%; height: 42px; padding: 0 14px;
-    border-radius: var(--r-ctrl); border: none;
-  }
-  .cselect { position: relative; width: 100%; }
-  .cselect-btn {
-    width: 100%; height: 42px; padding: 0 14px; border-radius: var(--r-ctrl); border: none;
-    background: var(--field-bg); color: var(--text); font-family: inherit; font-size: 13.5px;
-    display: flex; align-items: center; justify-content: space-between; cursor: pointer; text-align: left;
-  }
-  .cselect-btn:hover { background: var(--pale); }
-  .cselect-menu {
-    position: absolute; left: 0; right: 0; top: calc(100% + 6px); z-index: 40;
-    background: var(--surface); border-radius: var(--r-ctrl); padding: 6px;
-    box-shadow: 0 10px 28px rgba(15,23,42,.18); display: none; max-height: 220px; overflow-y: auto;
-  }
-  .cselect.open .cselect-menu { display: block; }
-  .cselect-opt {
-    padding: 9px 12px; border-radius: 6px; font-size: 13px; color: var(--text);
-    cursor: pointer; transition: .12s;
-  }
-  .cselect-opt:hover, .cselect-opt.active { background: var(--pale); color: var(--primary); font-weight: 600; }
-  .filter-bar .cselect { width: auto; min-width: 180px; }
-  .filter-bar .cselect-btn { height: 38px; font-size: 12.5px; }
-    background: var(--field-bg); color: var(--text);
-    font-family: inherit; font-size: 13.5px; outline: none; transition: .16s;
-  }
-  .input:focus, .select:focus {
-    background: var(--pale);
-    box-shadow: 0 0 0 2px var(--primary);
-  }
+  .inp:focus, .sel:focus { border-color: var(--primary); box-shadow: 0 0 0 3px rgba(17,17,19,.08); }
   .dropzone {
-    border: none;
-    background: var(--field-bg);
-    border-radius: var(--r-ctrl);
-    padding: 24px 16px;
-    text-align: center;
-    cursor: pointer;
-    transition: .16s;
+    border: 2px dashed var(--line); border-radius: 12px;
+    background: var(--surface-2); padding: 28px 18px; text-align: center;
+    cursor: pointer; position: relative;
+    transition: all .22s cubic-bezier(.22,1,.36,1);
   }
   .dropzone:hover, .dropzone.drag {
-    background: var(--pale);
-    box-shadow: inset 0 0 0 2px var(--primary);
+    border-color: var(--primary); background: var(--pale); transform: translateY(-1px);
+  }
+  .dropzone input[type=file] {
+    position: absolute; inset: 0; opacity: 0; cursor: pointer; width: 100%; height: 100%;
   }
   .dz-ico {
-    width: 38px; height: 38px; margin: 0 auto 8px;
-    border-radius: var(--r-ctrl); background: var(--surface); color: var(--primary);
-    display: grid; place-items: center; box-shadow: var(--shadow);
+    width: 48px; height: 48px; border-radius: 10px; margin: 0 auto 12px;
+    background: var(--pale); color: var(--text);
+    display: grid; place-items: center;
   }
-  .dropzone strong { display: block; font-size: 13.5px; color: var(--text); margin-bottom: 3px; }
-  .dropzone span { font-size: 12px; color: var(--slate); }
-  .file-chosen {
-    margin-top: 10px; display: inline-block; padding: 5px 12px;
-    border-radius: var(--r-ctrl); background: var(--surface); border: none;
-    color: var(--primary); font-size: 12px; font-weight: 600; box-shadow: var(--shadow);
+  .dz-title { font-size: 14px; font-weight: 700; }
+  .dz-sub { font-size: 12px; color: var(--muted); margin-top: 4px; }
+  .file-chip {
+    display: none; margin-top: 12px; padding: 12px 14px; border-radius: 10px;
+    background: var(--ok-bg); border: 1px solid rgba(22,163,74,.25);
+    align-items: center; justify-content: space-between; gap: 10px;
   }
-  .btn-primary {
-    width: 100%; height: 44px; border: none; border-radius: var(--r-ctrl);
-    background: var(--primary); color: #fff; font-family: inherit;
-    font-size: 13.5px; font-weight: 600; cursor: pointer; margin-top: 8px;
-    transition: .16s; display: inline-flex; align-items: center; justify-content: center; gap: 8px;
+  .file-chip.show { display: flex; }
+  .fc-name { font-size: 13px; font-weight: 700; color: var(--ok); word-break: break-all; }
+  .fc-meta { font-size: 11.5px; color: var(--muted); margin-top: 2px; }
+  .fc-rm {
+    border: none; background: var(--surface); color: var(--err);
+    padding: 5px 10px; border-radius: 6px; font-size: 11.5px; font-weight: 700; cursor: pointer;
   }
-  .btn-primary:hover { background: var(--primary-hover); }
-  .btn-primary:disabled { opacity: .6; cursor: not-allowed; }
-  .prog-wrap { margin-top: 12px; display: none; }
-  .prog-track {
-    height: 8px; border-radius: 4px; background: var(--field-bg); overflow: hidden;
+  .prog-wrap {
+    display: none; margin-top: 14px; background: var(--pale);
+    border-radius: 6px; height: 8px; overflow: hidden;
   }
   .prog-fill {
-    height: 100%; width: 0%; background: var(--primary); border-radius: 4px; transition: width .12s;
+    height: 100%; width: 0%; background: var(--ok);
+    transition: width .15s ease;
   }
+  .btn-submit {
+    width: 100%; height: 46px; margin-top: 16px; border: none; border-radius: 10px;
+    background: var(--primary); color: var(--surface);
+    font-size: 14px; font-weight: 800; cursor: pointer;
+    transition: all .2s cubic-bezier(.22,1,.36,1);
+  }
+  body.dark .btn-submit { color: #09090B; }
+  .btn-submit:hover { background: var(--primary-h); transform: translateY(-1px); }
+  .btn-submit:active { transform: scale(.985); }
+  .btn-submit:disabled { opacity: .55; cursor: not-allowed; transform: none; }
   .alert {
-    margin-top: 14px; padding: 11px 14px; border-radius: var(--r-ctrl);
-    font-size: 13px; font-weight: 500; display: none; border: none;
+    display: none; margin-top: 14px; padding: 12px 14px; border-radius: 8px;
+    font-size: 13px; font-weight: 600; line-height: 1.4;
   }
-  .alert.ok { background: var(--ok-bg); color: var(--ok-fg); display: block; }
-  .alert.err { background: var(--err-bg); color: var(--err-fg); display: block; }
-  .filter-bar {
-    display: flex; gap: 10px; align-items: center; justify-content: space-between;
-    margin-bottom: 14px; flex-wrap: wrap;
+  .alert.ok { display: block; background: var(--ok-bg); color: var(--ok); }
+  .alert.err { display: block; background: var(--err-bg); color: var(--err); }
+  .privacy-box {
+    margin-top: 16px; padding: 12px 14px; border-radius: 8px;
+    background: var(--surface-2); border: 1px solid var(--line);
+    font-size: 12px; color: var(--muted); line-height: 1.5;
   }
-  .filter-bar .select { width: auto; min-width: 175px; height: 38px; font-size: 12.5px; }
-  .pill-count {
-    background: var(--pale); color: var(--primary);
-    padding: 7px 13px; border-radius: var(--r-ctrl); font-size: 12px; font-weight: 600;
-  }
-  .list { max-height: 455px; overflow-y: auto; display: flex; flex-direction: column; gap: 8px; }
-  .row-item {
+  .list-tools { display: flex; gap: 8px; margin-bottom: 12px; }
+  .list { display: flex; flex-direction: column; gap: 8px; max-height: 440px; overflow-y: auto; }
+  .row {
     display: flex; align-items: center; justify-content: space-between; gap: 10px;
-    background: var(--field-bg); border: none;
-    border-radius: var(--r-ctrl); padding: 11px 14px;
+    padding: 11px 14px; border-radius: 8px; background: var(--surface-2);
+    border: 1px solid var(--line);
   }
-  .row-left strong { display: block; font-size: 13.5px; color: var(--text); }
-  .row-left span { font-size: 11.5px; color: var(--slate); }
-  .row-right { text-align: right; flex-shrink: 0; }
-  .pill-ok {
-    display: inline-block; background: var(--ok-bg); color: var(--ok-fg);
-    padding: 4px 10px; border-radius: 6px; font-size: 11px; font-weight: 600;
-  }
-  .row-time { display: block; font-size: 11px; color: var(--muted); margin-top: 3px; }
-  .empty { text-align: center; padding: 40px 14px; color: var(--muted); font-size: 13px; }
-  .privacy-note {
-    margin-top: 14px; background: var(--field-bg); border-radius: var(--r-ctrl);
-    padding: 12px 14px; font-size: 12px; color: var(--slate); line-height: 1.55;
-    border: none;
-  }
-  .mat-card { margin-top: 20px; }
-  .mat-grid { display: grid; grid-template-columns: repeat(auto-fill, minmax(260px, 1fr)); gap: 10px; }
-  .mat-item {
+  .row-name { font-size: 13.5px; font-weight: 700; }
+  .row-sub { font-size: 11.5px; color: var(--muted); margin-top: 2px; }
+  .row-right { display: flex; align-items: center; gap: 8px; flex-shrink: 0; }
+  .pill-ok { padding: 3px 8px; border-radius: 6px; font-size: 11px; font-weight: 700; background: var(--ok-bg); color: var(--ok); }
+  .row-time { font-size: 11.5px; color: var(--muted); font-variant-numeric: tabular-nums; }
+  .empty { text-align: center; padding: 32px 12px; color: var(--muted); font-size: 13px; }
+  .mat-card {
     display: flex; align-items: center; justify-content: space-between; gap: 12px;
-    background: var(--field-bg); border-radius: var(--r-ctrl); padding: 12px 14px; border: none;
+    padding: 14px 16px; border-radius: 10px; background: var(--surface-2);
+    border: 1px solid var(--line); margin-bottom: 10px;
   }
-  .mat-meta { min-width: 0; }
-  .mat-meta strong {
-    display: block; font-size: 13px; color: var(--text);
-    white-space: nowrap; overflow: hidden; text-overflow: ellipsis;
-  }
-  .mat-meta span { font-size: 11.5px; color: var(--slate); }
   .btn-dl {
-    flex-shrink: 0; display: inline-flex; align-items: center; gap: 6px;
-    padding: 8px 13px; border-radius: var(--r-ctrl); background: var(--primary);
-    color: #fff; text-decoration: none; font-size: 12px; font-weight: 600;
-    transition: .16s; border: none;
+    padding: 8px 14px; border-radius: 8px; background: var(--primary); color: var(--surface);
+    text-decoration: none; font-size: 12.5px; font-weight: 700; white-space: nowrap;
   }
-  .btn-dl:hover { background: var(--primary-hover); }
-button,.btn,.tab{transition:all .22s cubic-bezier(.22,1,.36,1)!important}button:active,.btn:active,.tab:active{transform:scale(.97)!important}body,.card,.panel{transition:background-color .28s ease,color .28s ease,border-color .28s ease!important}</style>
+  body.dark .btn-dl { color: #09090B; }
+</style>
 </head>
 <body>
 <div class="wrap">
-  <div class="header">
+  <header class="topbar">
     <div class="brand">
-      <svg class="logo-svg" viewBox="0 0 40 40" fill="none">
-        <rect width="40" height="40" rx="10" fill="#111113"/>
-        <path d="M11 28V12L29 28V12" stroke="#FFFFFF" stroke-width="4.5" stroke-linecap="round" stroke-linejoin="round"/>
-      </svg>
+      <div class="logo">IL</div>
       <div>
-        <h1 id="labTitle">InksLab • Portal Pengumpulan Tugas</h1>
-        <p id="netSubtitle">Jaringan Lokal Sekolah — Cepat, Ringan &amp; Tanpa Internet</p>
+        <div class="brand-title" id="portalTitle">InksLab · Portal Tugas</div>
+        <div class="brand-sub" id="portalAddr">Menghubungkan ke server lokal...</div>
       </div>
     </div>
-    <div class="hdr-right">
-      <div class="badge-priv" id="statusBadge">
-        <svg width="14" height="14" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2.2"><rect x="3" y="11" width="18" height="11" rx="2"/><path d="M7 11V7a5 5 0 0 1 10 0v4"/></svg>
-        Mode Privasi Aktif
-      </div>
-      <button type="button" class="btn-theme" id="themeToggle" title="Ganti Mode Gelap / Terang">
-        <svg width="16" height="16" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2"><path d="M21 12.79A9 9 0 1 1 11.21 3 7 7 0 0 0 21 12.79z"/></svg>
-      </button>
+    <div class="top-right">
+      <span class="badge badge-ok" id="statusPill">Mode Privasi Aktif</span>
+      <a class="btn-icon" href="/live" target="_blank">Siaran Live</a>
+      <button class="btn-icon" id="themeToggle" type="button">Tema</button>
     </div>
+  </header>
+
+  <div class="tabs">
+    <button class="tab active" id="tabTugas" type="button">Kumpul Tugas</button>
+    <button class="tab" id="tabMateri" type="button">Materi dari Guru</button>
   </div>
 
-  <div class="grid">
+  <section id="secTugas" class="grid">
     <div class="card">
-      <div class="card-title" id="assignmentTitle">
-        <svg width="18" height="18" viewBox="0 0 24 24" fill="none" stroke="#111113" stroke-width="2.2"><path d="M21 15v4a2 2 0 0 1-2 2H5a2 2 0 0 1-2-2v-4"/><polyline points="17 8 12 3 7 8"/><line x1="12" y1="3" x2="12" y2="15"/></svg>
-        Unggah Tugas Anda
-      </div>
-      <div class="card-sub" id="assignmentSub">File otomatis dipisahkan ke folder kelas masing-masing di komputer Guru.</div>
-      <div class="alert err" id="closedBanner" style="display:none;margin-top:0;margin-bottom:14px;">
-        Pengumpulan tugas sedang ditutup oleh Guru. Anda tidak dapat mengunggah file saat ini.
+      <div class="card-hdr">
+        <div>
+          <div class="card-title" id="formTitle">Unggah Tugas Praktikum</div>
+          <div class="card-desc">File otomatis dipisahkan ke folder kelas masing-masing di PC Guru dan tidak dapat dilihat teman.</div>
+        </div>
       </div>
       <form id="uploadForm">
         <div class="field">
           <label for="nama">Nama Lengkap Siswa *</label>
-          <input class="input" id="nama" name="nama" required maxlength="60" placeholder="Contoh: Budi Santoso">
+          <input class="inp" id="nama" name="nama" required placeholder="Contoh: Budi Santoso" autocomplete="off">
         </div>
         <div class="field">
           <label for="kelas">Pilih Kelas *</label>
-          <input type="hidden" id="kelas" name="kelas" required>
-          <div class="cselect" id="kelasDrop">
-            <button type="button" class="cselect-btn" id="kelasBtn"><span>Pilih Kelas</span><svg width="14" height="14" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2.2"><polyline points="6 9 12 15 18 9"/></svg></button>
-            <div class="cselect-menu" id="kelasMenu"></div>
-          </div>
+          <select class="sel" id="kelas" name="kelas" required></select>
         </div>
         <div class="field">
           <label for="catatan">Judul Tugas / Keterangan (Opsional)</label>
-          <input class="input" id="catatan" name="catatan" maxlength="80" placeholder="Contoh: Praktikum Bab 3 - Desain Web">
+          <input class="inp" id="catatan" name="catatan" placeholder="Contoh: Praktikum Bab 3 - Desain Web" autocomplete="off">
         </div>
         <div class="field">
-          <label id="fileConstraintLabel">File Tugas (maks 50 MB) *</label>
-          <div class="dropzone" id="dropzone">
+          <label id="fileLbl">File Tugas *</label>
+          <div class="dropzone" id="dropZone">
+            <input type="file" id="fileInput" name="file" required>
             <div class="dz-ico">
-              <svg width="18" height="18" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2.2"><path d="M21 15v4a2 2 0 0 1-2 2H5a2 2 0 0 1-2-2v-4"/><polyline points="17 8 12 3 7 8"/><line x1="12" y1="3" x2="12" y2="15"/></svg>
+              <svg width="24" height="24" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2"><path d="M21 15v4a2 2 0 0 1-2 2H5a2 2 0 0 1-2-2v-4"/><polyline points="17 8 12 3 7 8"/><line x1="12" y1="3" x2="12" y2="15"/></svg>
             </div>
-            <strong>Klik untuk memilih file atau tarik file ke sini</strong>
-            <span>File Anda hanya dapat dibuka oleh Guru / Admin Laboratorium</span>
-            <div id="fileLabel"></div>
-            <input type="file" id="fileInput" name="file" required style="display:none">
+            <div class="dz-title">Tarik file ke sini atau klik untuk memilih</div>
+            <div class="dz-sub" id="dzSub">Semua tipe file didukung · Aman & privat</div>
+          </div>
+          <div class="file-chip" id="fileChip">
+            <div>
+              <div class="fc-name" id="fcName">-</div>
+              <div class="fc-meta" id="fcMeta">-</div>
+            </div>
+            <button type="button" class="fc-rm" id="fcRm">Ganti</button>
           </div>
         </div>
-        <button class="btn-primary" id="submitBtn" type="submit">
-          <svg width="16" height="16" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2.2"><path d="M22 2 11 13"/><polygon points="22 2 15 22 11 13 2 9 22 2"/></svg>
-          Kumpulkan Tugas Sekarang
-        </button>
-        <div class="prog-wrap" id="progWrap">
-          <div class="prog-track"><div class="prog-fill" id="progFill"></div></div>
-        </div>
+        <div class="prog-wrap" id="progWrap"><div class="prog-fill" id="progFill"></div></div>
+        <button class="btn-submit" id="submitBtn" type="submit">Kumpulkan Tugas Sekarang</button>
         <div class="alert" id="alertBox"></div>
       </form>
     </div>
 
     <div class="card">
-      <div class="card-title">
-        <svg width="18" height="18" viewBox="0 0 24 24" fill="none" stroke="#111113" stroke-width="2.2"><path d="M16 21v-2a4 4 0 0 0-4-4H6a4 4 0 0 0-4 4v2"/><circle cx="9" cy="7" r="4"/><polyline points="16 11 18 13 22 9"/></svg>
-        Daftar Siswa Sudah Mengumpulkan
-      </div>
-      <div class="card-sub">Pastikan nama Anda tercantum di bawah ini setelah mengunggah tugas.</div>
-      <div class="filter-bar">
-        <input type="hidden" id="filterKelas" value="">
-        <div class="cselect" id="filterDrop">
-          <button type="button" class="cselect-btn" id="filterBtn"><span>Semua Kelas</span><svg width="14" height="14" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2.2"><polyline points="6 9 12 15 18 9"/></svg></button>
-          <div class="cselect-menu" id="filterMenu"></div>
+      <div class="card-hdr">
+        <div>
+          <div class="card-title">Daftar Siswa Sudah Mengumpulkan</div>
+          <div class="card-desc">Pastikan nama Anda tercantum di bawah setelah mengunggah.</div>
         </div>
-        <span class="pill-count" id="totalBadge">0 terkumpul</span>
+        <span class="badge badge-ok" id="countBadge">0 terkumpul</span>
       </div>
-      <div class="list" id="subList"><div class="empty">Memuat daftar pengumpul...</div></div>
-      <div class="privacy-note">
-        <strong>Keamanan Privasi:</strong> Demi mencegah plagiarisme, siswa hanya dapat melihat daftar nama yang sudah mengumpulkan. Isi maupun tautan unduhan file tugas sepenuhnya disembunyikan dan hanya bisa diakses oleh Guru di PC Admin.
+      <div class="list-tools">
+        <select class="sel" id="filterKelas" style="height:36px;font-size:12.5px"><option value="">Semua Kelas</option></select>
+      </div>
+      <div class="list" id="subList"><div class="empty">Memuat daftar pengumpulan...</div></div>
+      <div class="privacy-box">
+        <strong>Keamanan Privasi InksLab:</strong> Demi mencegah plagiarisme, siswa hanya dapat melihat daftar nama yang sudah mengumpulkan. Isi maupun tautan unduhan file tugas sepenuhnya disembunyikan dan hanya bisa diakses oleh Guru di PC Admin.
       </div>
     </div>
-  </div>
+  </section>
 
-  <div class="card mat-card" id="materialsCard" style="display:none;">
-    <div class="card-title">
-      <svg width="18" height="18" viewBox="0 0 24 24" fill="none" stroke="#111113" stroke-width="2.2"><path d="M21 15v4a2 2 0 0 1-2 2H5a2 2 0 0 1-2-2v-4"/><polyline points="7 10 12 15 17 10"/><line x1="12" y1="15" x2="12" y2="3"/></svg>
-      Materi &amp; File dari Guru
+  <section id="secMateri" class="card" style="display:none">
+    <div class="card-hdr">
+      <div>
+        <div class="card-title">Materi & Bahan Praktikum dari Guru</div>
+        <div class="card-desc">Unduh file modul, soal, atau bahan praktik langsung lewat jaringan lokal tanpa internet.</div>
+      </div>
+      <button class="btn-icon" type="button" onclick="loadMaterials()">Segarkan</button>
     </div>
-    <div class="card-sub">Unduh modul, soal, atau bahan praktikum yang dibagikan oleh Guru/Admin Lab.</div>
-    <div class="mat-grid" id="materialsList"></div>
-  </div>
+    <div id="matList"><div class="empty">Memuat daftar materi...</div></div>
+  </section>
 </div>
 
 <script>
-try { if (localStorage.getItem('inkslab-portal-theme') === 'dark') document.body.classList.add('dark'); } catch {}
-document.getElementById('themeToggle').addEventListener('click', () => {
-  const d = document.body.classList.toggle('dark');
-  try { localStorage.setItem('inkslab-portal-theme', d ? 'dark' : 'light'); } catch {}
-});
-let allSubs = [];
-const dz = document.getElementById('dropzone');
 const fi = document.getElementById('fileInput');
-const fl = document.getElementById('fileLabel');
+const dz = document.getElementById('dropZone');
+const fc = document.getElementById('fileChip');
 const fk = document.getElementById('filterKelas');
-const ks = document.getElementById('kelas');
 const alertBox = document.getElementById('alertBox');
+let allSubs = [];
 
-dz.addEventListener('click', () => fi.click());
-dz.addEventListener('dragover', e => { e.preventDefault(); dz.classList.add('drag'); });
-dz.addEventListener('dragleave', () => dz.classList.remove('drag'));
-dz.addEventListener('drop', e => {
-  e.preventDefault(); dz.classList.remove('drag');
-  if (e.dataTransfer.files.length) { fi.files = e.dataTransfer.files; showFile(); }
-});
-fi.addEventListener('change', showFile);
+function esc(s){return String(s||'').replace(/[&<>"']/g,m=>({'&':'&amp;','<':'&lt;','>':'&gt;','"':'&quot;',"'":'&#39;'}[m]));}
+function fmtSize(b){if(b>=1048576)return(b/1048576).toFixed(2)+' MB';return Math.max(1,Math.round(b/1024))+' KB';}
 
-function fmtBytes(b) {
-  if (b < 1024) return b + ' B';
-  if (b < 1048576) return (b/1024).toFixed(1) + ' KB';
-  return (b/1048576).toFixed(1) + ' MB';
-}
-function showFile() {
-  if (fi.files && fi.files[0]) {
-    const f = fi.files[0];
-    fl.innerHTML = `<span class="file-chosen"><svg width="14" height="14" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2.2" style="vertical-align:-2px;margin-right:5px"><path d="M14 2H6a2 2 0 0 0-2 2v16a2 2 0 0 0 2 2h12a2 2 0 0 0 2-2V8z"/><polyline points="14 2 14 8 20 8"/></svg>${escapeHtml(f.name)} (${fmtBytes(f.size)})</span>`;
-  } else { fl.innerHTML = ''; }
-}
-function setupCSelect(dropId, btnId, menuId, inputEl, onChange) {
-  const drop = document.getElementById(dropId);
-  const btn = document.getElementById(btnId);
-  btn.addEventListener('click', e => {
-    e.stopPropagation();
-    document.querySelectorAll('.cselect.open').forEach(x => { if (x !== drop) x.classList.remove('open'); });
-    drop.classList.toggle('open');
-  });
-  return (opts, val) => {
-    const menu = document.getElementById(menuId);
-    const chosen = opts.some(o => o.v === val) ? val : (opts[0] ? opts[0].v : '');
-    inputEl.value = chosen;
-    const lbl = (opts.find(o => o.v === chosen) || { l: 'Pilih' }).l;
-    btn.querySelector('span').textContent = lbl;
-    menu.innerHTML = opts.map(o => `<div class="cselect-opt${o.v === chosen ? ' active' : ''}" data-v="${escapeHtml(o.v)}">${escapeHtml(o.l)}</div>`).join('');
-    menu.querySelectorAll('.cselect-opt').forEach(el => {
-      el.addEventListener('click', () => {
-        inputEl.value = el.dataset.v;
-        btn.querySelector('span').textContent = el.textContent;
-        drop.classList.remove('open');
-        if (onChange) onChange();
-      });
-    });
-  };
-}
-document.addEventListener('click', () => document.querySelectorAll('.cselect.open').forEach(x => x.classList.remove('open')));
-const setKelasOpts = setupCSelect('kelasDrop', 'kelasBtn', 'kelasMenu', ks, null);
-const setFilterOpts = setupCSelect('filterDrop', 'filterBtn', 'filterMenu', fk, renderList);
-function escapeHtml(s) {
-  return String(s).replace(/[&<>"']/g, m => ({'&':'&amp;','<':'&lt;','>':'&gt;','"':'&quot;',"'":'&#39;'}[m]));
-}
+if(localStorage.getItem('inkslab_theme')==='dark')document.body.classList.add('dark');
+document.getElementById('themeToggle').onclick=()=>{
+  document.body.classList.toggle('dark');
+  localStorage.setItem('inkslab_theme',document.body.classList.contains('dark')?'dark':'light');
+};
 
-let portalShowList = true;
+document.getElementById('tabTugas').onclick=()=>{
+  document.getElementById('tabTugas').classList.add('active');
+  document.getElementById('tabMateri').classList.remove('active');
+  document.getElementById('secTugas').style.display='grid';
+  document.getElementById('secMateri').style.display='none';
+};
+document.getElementById('tabMateri').onclick=()=>{
+  document.getElementById('tabMateri').classList.add('active');
+  document.getElementById('tabTugas').classList.remove('active');
+  document.getElementById('secTugas').style.display='none';
+  document.getElementById('secMateri').style.display='block';
+  loadMaterials();
+};
 
-async function loadInfo() {
-  try {
-    const r = await fetch('/api/info');
-    const d = await r.json();
-    document.getElementById('labTitle').textContent = `InksLab • Portal Tugas (${d.lab})`;
-    document.getElementById('netSubtitle').textContent = `Akses Lokal: http://${d.domain}:${d.port}  •  IP: http://${d.ip}:${d.port}`;
-    document.getElementById('assignmentTitle').textContent = d.assignment ? `Unggah: ${d.assignment}` : 'Unggah Tugas Anda';
-    const extsInfo = d.allowed_exts ? `Tipe: ${d.allowed_exts.toUpperCase()}` : 'Semua tipe file';
-    document.getElementById('fileConstraintLabel').textContent = `File Tugas (${extsInfo} • Maks ${d.max_mb || 50} MB) *`;
-    const sb = document.getElementById('statusBadge');
-    const cb = document.getElementById('closedBanner');
-    const sbtn = document.getElementById('submitBtn');
-    const icoLock = '<svg width="14" height="14" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2.2"><rect x="3" y="11" width="18" height="11" rx="2"/><path d="M7 11V7a5 5 0 0 1 10 0v4"/></svg>';
-    const icoStop = '<svg width="14" height="14" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2.2"><circle cx="12" cy="12" r="10"/><line x1="4.93" y1="4.93" x2="19.07" y2="19.07"/></svg>';
-    if (d.accepting === false) {
-      sb.innerHTML = icoStop + ' Pengumpulan Ditutup Guru';
-      sb.style.background = '#FFEBEC';
-      sb.style.color = '#D63B3B';
-      cb.style.display = 'block';
-      sbtn.disabled = true;
-      sbtn.textContent = 'Pengumpulan Ditutup';
-    } else {
-      sb.innerHTML = icoLock + ' Mode Privasi Aktif (File Teman Terlindungi)';
-      sb.style.background = '';
-      sb.style.color = '';
-      cb.style.display = 'none';
-      if (sbtn.textContent === 'Pengumpulan Ditutup') {
-        sbtn.disabled = false;
-        sbtn.textContent = 'Kumpulkan Tugas Sekarang';
-      }
-    }
-    portalShowList = d.show_list !== false;
-    const prevK = ks.value;
-    const prevF = fk.value;
-    setKelasOpts(d.classes.map(c => ({ v: c, l: c })), prevK);
-    setFilterOpts([{ v: '', l: 'Semua Kelas' }].concat(d.classes.map(c => ({ v: c, l: c }))), prevF);
-    allSubs = d.submissions || [];
+function updateFileUI(){
+  if(fi.files&&fi.files.length){
+    const f=fi.files[0];
+    document.getElementById('fcName').textContent=f.name;
+    document.getElementById('fcMeta').textContent=fmtSize(f.size)+' · Siap diunggah';
+    fc.classList.add('show');
+  }else{fc.classList.remove('show');}
+}
+fi.addEventListener('change',updateFileUI);
+document.getElementById('fcRm').onclick=()=>{fi.value='';updateFileUI();};
+['dragenter','dragover'].forEach(ev=>dz.addEventListener(ev,e=>{e.preventDefault();dz.classList.add('drag');}));
+['dragleave','drop'].forEach(ev=>dz.addEventListener(ev,e=>{e.preventDefault();dz.classList.remove('drag');}));
+dz.addEventListener('drop',e=>{if(e.dataTransfer.files.length){fi.files=e.dataTransfer.files;updateFileUI();}});
+
+async function loadInfo(){
+  try{
+    const r=await fetch('/api/info');const d=await r.json();
+    document.getElementById('portalTitle').textContent='InksLab · '+(d.title||'Portal Tugas');
+    document.getElementById('formTitle').textContent='Unggah: '+(d.title||'Tugas Praktikum');
+    document.getElementById('portalAddr').textContent='Lokal: http://'+d.domain+':'+d.port+' · IP: http://'+d.ip+':'+d.port;
+    document.getElementById('dzSub').textContent='Maks '+d.max_mb+' MB · '+(d.allowed_exts&&d.allowed_exts.length?d.allowed_exts.join(', '):'Semua tipe file');
+    const st=document.getElementById('statusPill');
+    if(!d.accepting){st.textContent='Upload Ditutup';st.className='badge badge-err';document.getElementById('submitBtn').disabled=true;}
+    else{st.textContent='Mode Privasi Aktif';st.className='badge badge-ok';document.getElementById('submitBtn').disabled=false;}
+    const ks=document.getElementById('kelas');const prevK=ks.value;const prevF=fk.value;
+    ks.innerHTML=(d.classes||[]).map(c=>`<option value="${esc(c)}">${esc(c)}</option>`).join('');
+    if(prevK)ks.value=prevK;
+    fk.innerHTML='<option value="">Semua Kelas</option>'+(d.classes||[]).map(c=>`<option value="${esc(c)}">${esc(c)}</option>`).join('');
+    if(prevF)fk.value=prevF;
+    allSubs=d.submissions||[];
     renderList();
-  } catch (e) {}
-  try {
-    const mr = await fetch('/api/materials');
-    const mats = await mr.json();
-    const mc = document.getElementById('materialsCard');
-    const ml = document.getElementById('materialsList');
-    if (Array.isArray(mats) && mats.length > 0) {
-      mc.style.display = 'block';
-      ml.innerHTML = mats.map(m => `
-        <div class="mat-item">
-          <div class="mat-meta">
-            <strong title="${escapeHtml(m.name)}">${escapeHtml(m.name)}</strong>
-            <span>${fmtBytes(m.size)}</span>
-          </div>
-          <a class="btn-dl" href="/materials/${encodeURIComponent(m.name)}" download>Unduh</a>
-        </div>
-      `).join('');
-    } else {
-      mc.style.display = 'none';
-    }
-  } catch (e) {}
+  }catch(e){}
 }
 
-function renderList() {
-  const box = document.getElementById('subList');
-  if (!portalShowList) {
-    document.getElementById('totalBadge').textContent = 'Mode Rahasia';
-    box.innerHTML = '<div class="empty"><strong>Mode Rahasia Penuh Aktif.</strong><br>Daftar nama pengumpul disembunyikan oleh Guru. Tugas Anda tetap tercatat aman di komputer Admin.</div>';
-    return;
-  }
-  const chosen = fk.value;
-  const rows = chosen ? allSubs.filter(s => s.kelas === chosen) : allSubs;
-  document.getElementById('totalBadge').textContent = `${rows.length} terkumpul`;
-  if (!rows.length) {
-    box.innerHTML = '<div class="empty">Belum ada siswa yang mengumpulkan pada kelas ini.</div>';
-    return;
-  }
-  box.innerHTML = rows.map((s, idx) => `
-    <div class="row-item">
-      <div class="row-left">
-        <strong>${rows.length - idx}. ${escapeHtml(s.nama)}</strong>
-        <span>Kelas ${escapeHtml(s.kelas)} • ${escapeHtml(s.ext)} (${fmtBytes(s.size)})${s.catatan && s.catatan !== '-' ? ' • ' + escapeHtml(s.catatan) : ''}</span>
-      </div>
-      <div class="row-right">
-        <span class="pill-ok">Terkumpul</span>
-        <span class="row-time">${escapeHtml(s.waktu)}</span>
-      </div>
+function renderList(){
+  const f=fk.value;
+  const rows=f?allSubs.filter(s=>s.kelas===f):allSubs;
+  document.getElementById('countBadge').textContent=rows.length+' terkumpul';
+  const box=document.getElementById('subList');
+  if(!rows.length){box.innerHTML='<div class="empty">Belum ada siswa yang mengumpulkan pada kelas ini.</div>';return;}
+  box.innerHTML=rows.slice().reverse().map(s=>`
+    <div class="row">
+      <div><div class="row-name">${esc(s.nama)}</div><div class="row-sub">${esc(s.kelas)}${s.catatan?' · '+esc(s.catatan):''}</div></div>
+      <div class="row-right"><span class="pill-ok">Terkumpul</span><span class="row-time">${esc(s.waktu)}</span></div>
     </div>
   `).join('');
 }
+fk.addEventListener('change',renderList);
 
-fk.addEventListener('change', renderList);
+async function loadMaterials(){
+  const box=document.getElementById('matList');
+  try{
+    const r=await fetch('/api/materials');const d=await r.json();
+    const list=d.materials||[];
+    if(!list.length){box.innerHTML='<div class="empty">Belum ada materi yang dibagikan oleh Guru.</div>';return;}
+    box.innerHTML=list.map(m=>`
+      <div class="mat-card">
+        <div><div class="row-name">${esc(m.name)}</div><div class="row-sub">${fmtSize(m.size)}</div></div>
+        <a class="btn-dl" href="/materials/${encodeURIComponent(m.name)}" download>Unduh File</a>
+      </div>
+    `).join('');
+  }catch(e){box.innerHTML='<div class="empty">Gagal memuat daftar materi.</div>';}
+}
 
-document.getElementById('uploadForm').addEventListener('submit', e => {
+document.getElementById('uploadForm').addEventListener('submit',e=>{
   e.preventDefault();
-  if (!fi.files.length) return;
-  const btn = document.getElementById('submitBtn');
-  const pw = document.getElementById('progWrap');
-  const pf = document.getElementById('progFill');
-  btn.disabled = true; btn.textContent = 'Mengunggah...';
-  pw.style.display = 'block'; pf.style.width = '5%';
-  alertBox.className = 'alert'; alertBox.textContent = '';
-
-  const fd = new FormData(e.target);
-  const xhr = new XMLHttpRequest();
-  xhr.open('POST', '/api/upload', true);
-  xhr.upload.onprogress = ev => {
-    if (ev.lengthComputable) pf.style.width = Math.round(ev.loaded * 100 / ev.total) + '%';
+  if(!fi.files.length)return;
+  const btn=document.getElementById('submitBtn'),pw=document.getElementById('progWrap'),pf=document.getElementById('progFill');
+  btn.disabled=true;btn.textContent='Mengunggah...';pw.style.display='block';pf.style.width='8%';
+  alertBox.className='alert';alertBox.textContent='';
+  const fd=new FormData(e.target),xhr=new XMLHttpRequest();
+  xhr.open('POST','/api/upload',true);
+  xhr.upload.onprogress=ev=>{if(ev.lengthComputable)pf.style.width=Math.round(ev.loaded*100/ev.total)+'%';};
+  xhr.onload=()=>{
+    btn.disabled=false;btn.textContent='Kumpulkan Tugas Sekarang';
+    setTimeout(()=>{pw.style.display='none';pf.style.width='0%';},500);
+    try{
+      const res=JSON.parse(xhr.responseText);
+      if(res.ok){alertBox.className='alert ok';alertBox.textContent=res.message;fi.value='';updateFileUI();document.getElementById('catatan').value='';loadInfo();}
+      else{alertBox.className='alert err';alertBox.textContent=res.message||'Gagal mengunggah.';}
+    }catch{alertBox.className='alert err';alertBox.textContent='Terjadi kesalahan pada server.';}
   };
-  xhr.onload = () => {
-    btn.disabled = false; btn.textContent = 'Kumpulkan Tugas Sekarang';
-    setTimeout(() => { pw.style.display = 'none'; pf.style.width = '0%'; }, 600);
-    try {
-      const res = JSON.parse(xhr.responseText);
-      if (res.ok) {
-        alertBox.className = 'alert ok';
-        alertBox.textContent = res.message;
-        fi.value = ''; fl.innerHTML = '';
-        document.getElementById('catatan').value = '';
-        loadInfo();
-      } else {
-        alertBox.className = 'alert err';
-        alertBox.textContent = res.message || 'Gagal mengunggah.';
-      }
-    } catch {
-      alertBox.className = 'alert err';
-      alertBox.textContent = 'Terjadi kesalahan pada server.';
-    }
-  };
-  xhr.onerror = () => {
-    btn.disabled = false; btn.textContent = 'Kumpulkan Tugas Sekarang';
-    alertBox.className = 'alert err';
-    alertBox.textContent = 'Koneksi ke server InksLab terputus.';
-  };
+  xhr.onerror=()=>{btn.disabled=false;btn.textContent='Kumpulkan Tugas Sekarang';alertBox.className='alert err';alertBox.textContent='Koneksi ke server InksLab terputus.';};
   xhr.send(fd);
 });
 
 loadInfo();
-setInterval(loadInfo, 8000);
+setInterval(loadInfo,8000);
 </script>
 </body>
 </html>
 "##;
-
 const INSTALL_HTML: &str = r##"<!DOCTYPE html>
 <html lang="id">
 <head>
