@@ -1,0 +1,21 @@
+<svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 512 512" width="512" height="512" fill="none">
+  <defs>
+    <linearGradient id="bg" x1="0" y1="0" x2="512" y2="512" gradientUnits="userSpaceOnUse">
+      <stop offset="0%" stop-color="#1E1E22"/>
+      <stop offset="100%" stop-color="#09090B"/>
+    </linearGradient>
+  </defs>
+  <rect x="24" y="24" width="464" height="464" rx="108" fill="url(#bg)"/>
+  <rect x="26" y="26" width="460" height="460" rx="106" stroke="#FFFFFF" stroke-opacity="0.12" stroke-width="4"/>
+  <!-- Monitor frame -->
+  <rect x="104" y="112" width="304" height="224" rx="28" stroke="#FFFFFF" stroke-width="26" fill="#0C0C0E"/>
+  <!-- Geometric IL monogram -->
+  <rect x="166" y="168" width="32" height="112" rx="8" fill="#FFFFFF"/>
+  <path d="M234 168H266V250H328V280H234V168Z" fill="#FFFFFF"/>
+  <!-- Live emerald status dot -->
+  <circle cx="336" cy="184" r="22" fill="#22C55E"/>
+  <circle cx="336" cy="184" r="28" stroke="#22C55E" stroke-opacity="0.32" stroke-width="6"/>
+  <!-- Stand -->
+  <rect x="230" y="338" width="52" height="36" fill="#FFFFFF"/>
+  <rect x="172" y="370" width="168" height="26" rx="13" fill="#FFFFFF"/>
+</svg>

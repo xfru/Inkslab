@@ -1,0 +1,47 @@
+﻿====================================================================
+  INKSLAB v2.0 PRO — PANDUAN CEPAT PENGGUNAAN
+====================================================================
+
+1. JALANKAN APLIKASI ADMIN (DI PC GURU / OPERATOR)
+   - Klik ganda "InksLab.exe" (pastikan "InksLab-Agent.exe" ada di
+     folder yang sama).
+   - Pada penggunaan pertama, isi Nama Lab & Password Admin.
+   - Jika Windows Firewall muncul, klik "Allow access" (Private & Public).
+
+2. PASANG KLIEN DI PC SISWA (TANPA FLASHDISK)
+   - Di Dashboard InksLab, klik tombol "Pasang Klien".
+   - Pilih salah satu cara tercepat:
+     a) Lewat Browser: klik "Salin Link Browser" -> buka link
+        http://<IP-ADMIN>:8080/install di PC siswa -> klik file yang
+        terunduh 1x.
+     b) Otomatis 0-Klik: klik "Salin Win+R (0-Klik)" -> tekan Win+R
+        di PC siswa -> Paste -> Enter.
+   - Dalam 2 detik PC siswa langsung muncul Online di Dashboard.
+   - Pembaruan berikutnya berjalan otomatis (Auto-Update OTA) tanpa
+     perlu instal ulang.
+
+3. FITUR UTAMA YANG PALING SERING DIPAKAI (LANGSUNG DI DASHBOARD)
+   - Klik 4 Kartu KPI (Total PC / Online / Offline / Peringatan)
+     untuk langsung memfilter daftar perangkat.
+   - Kirim File     : Pilih file (PDF/DOCX/ZIP hingga 100 MB) -> kirim
+                      langsung ke Desktop\Materi-InksLab semua siswa
+                      sekaligus muncul di Portal Web (:8080).
+   - Pantau Layar   : Lihat layar seluruh siswa; klik kartu PC untuk
+                      memperbesar, kunci layar, kirim pesan, atau RDP.
+   - Kunci / Buka   : Kunci atau buka kembali layar seluruh PC Online.
+   - Portal Tugas   : Siswa buka http://<IP-ADMIN>:8080 untuk mengumpul
+                      tugas per kelas (file teman 100% privat) dan
+                      mengunduh materi dari guru.
+
+4. KONTROL LAB DARI HP (MOBILE ADMIN PWA)
+   - Buka menu Sistem -> "Mobile Admin (HP / PWA)".
+   - Buka link http://<IP-ADMIN>:8080/admin di Chrome/Safari HP yang
+     terhubung Wi-Fi sekolah, login dengan Password Admin, lalu pilih
+     "Install / Tambahkan ke Layar Utama".
+
+5. SHORTCUT TOMBOL KEYBOARD & TAMPILAN
+   - F11            : Masuk / keluar mode layar penuh (Fullscreen).
+   - F5             : Segarkan data perangkat segera.
+   - Ikon Sidebar   : Ubah navigasi antara Topbar <-> Sidebar kiri.
+   - Ikon Tema      : Ganti Mode Terang <-> Mode Gelap.
+====================================================================
