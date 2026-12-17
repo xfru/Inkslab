@@ -201,6 +201,15 @@ extern "system" {
     fn ReleaseDC(w: isize, dc: isize) -> i32;
     fn SetProcessDPIAware() -> i32;
     fn SendInput(count: u32, inputs: *const WinInput, cb_size: i32) -> u32;
+    fn SetCursorPos(x: i32, y: i32) -> i32;
+    fn SetCursor(cursor: isize) -> isize;
+    fn SetWindowRgn(w: isize, rgn: isize, redraw: i32) -> i32;
+}
+
+#[link(name = "kernel32")]
+extern "system" {
+    fn LoadLibraryW(name: *const u16) -> isize;
+    fn GetProcAddress(module: isize, name: *const u8) -> usize;
 }
 
 #[repr(C)]
@@ -267,6 +276,9 @@ extern "system" {
         usage: u32,
     ) -> i32;
     fn RoundRect(hdc: isize, l: i32, t: i32, r: i32, b: i32, rw: i32, rh: i32) -> i32;
+    fn CreateRoundRectRgn(l: i32, t: i32, r: i32, b: i32, rw: i32, rh: i32) -> isize;
+    fn MoveToEx(hdc: isize, x: i32, y: i32, pt: usize) -> i32;
+    fn LineTo(hdc: isize, x: i32, y: i32) -> i32;
     fn SetBkMode(hdc: isize, mode: i32) -> i32;
     fn SetTextColor(hdc: isize, color: u32) -> u32;
     fn BitBlt(
@@ -337,21 +349,297 @@ extern "system" {
     ) -> isize;
 }
 
+unsafe fn notify_wininet_refresh() {
+    let h = LoadLibraryW(wide("wininet.dll").as_ptr());
+    if h != 0 {
+        let proc = GetProcAddress(h, b"InternetSetOptionW\0".as_ptr());
+        if proc != 0 {
+            let f: unsafe extern "system" fn(isize, u32, usize, u32) -> i32 =
+                std::mem::transmute(proc);
+            let _ = f(0, 39, 0, 0); // INTERNET_OPTION_SETTINGS_CHANGED
+            let _ = f(0, 37, 0, 0); // INTERNET_OPTION_REFRESH
+        }
+    }
+}
+
 const HKEY_CURRENT_USER: isize = -2147483647i32 as isize;
 const HKEY_LOCAL_MACHINE: isize = -2147483646i32 as isize;
 const REG_SZ: u32 = 1;
 const RRF_RT_REG_SZ: u32 = 0x0000_0002;
 const RRF_RT_REG_MULTI_SZ: u32 = 0x0000_0020;
 
+static MSG_MODAL_CLASS_REG: AtomicBool = AtomicBool::new(false);
+static MSG_MODAL_DATA: OnceLock<Mutex<(String, String, u32, bool)>> = OnceLock::new();
+
+unsafe extern "system" fn client_msg_modal_proc(w: isize, m: u32, a: usize, b: isize) -> isize {
+    match m {
+        0x0014 => 1, // WM_ERASEBKGND
+        0x0010 => {
+            // WM_CLOSE
+            DestroyWindow(w);
+            0
+        }
+        0x0002 => {
+            // WM_DESTROY
+            PostQuitMessage(0);
+            0
+        }
+        0x0100 => {
+            // WM_KEYDOWN: Esc or Enter or Space closes modal
+            if a == 0x1B || a == 0x0D || a == 0x20 {
+                DestroyWindow(w);
+            }
+            0
+        }
+        0x0200 => {
+            // WM_MOUSEMOVE: hover state on OK button
+            let x = (b & 0xFFFF) as i16 as i32;
+            let y = ((b >> 16) & 0xFFFF) as i16 as i32;
+            let mut rc = Rect::default();
+            GetClientRect(w, &mut rc);
+            let cw = rc.right - rc.left;
+            let ch = rc.bottom - rc.top;
+            let over = x >= cw - 156 && x <= cw - 24 && y >= ch - 58 && y <= ch - 20;
+            let changed = MSG_MODAL_DATA
+                .get()
+                .and_then(|d| d.lock().ok())
+                .map(|mut g| {
+                    let prev = g.3;
+                    g.3 = over;
+                    prev != over
+                })
+                .unwrap_or(false);
+            if over {
+                SetCursor(LoadCursorW(0, 32649)); // IDC_HAND
+            }
+            if changed {
+                InvalidateRect(w, 0, 0);
+            }
+            0
+        }
+        0x0202 => {
+            // WM_LBUTTONUP: click OK button or top-right X
+            let x = (b & 0xFFFF) as i16 as i32;
+            let y = ((b >> 16) & 0xFFFF) as i16 as i32;
+            let mut rc = Rect::default();
+            GetClientRect(w, &mut rc);
+            let cw = rc.right - rc.left;
+            let ch = rc.bottom - rc.top;
+            let on_btn = x >= cw - 156 && x <= cw - 24 && y >= ch - 58 && y <= ch - 20;
+            let on_close = x >= cw - 44 && x <= cw - 12 && y >= 12 && y <= 44;
+            if on_btn || on_close {
+                DestroyWindow(w);
+            }
+            0
+        }
+        0x000F => {
+            // WM_PAINT
+            let mut ps = std::mem::zeroed::<PaintStruct>();
+            let hdc = BeginPaint(w, &mut ps);
+            if hdc != 0 {
+                let mut rc = Rect::default();
+                GetClientRect(w, &mut rc);
+                let cw = (rc.right - rc.left).max(1);
+                let ch = (rc.bottom - rc.top).max(1);
+                let mem_dc = CreateCompatibleDC(hdc);
+                let mem_bmp = CreateCompatibleBitmap(hdc, cw, ch);
+                let old_bmp = SelectObject(mem_dc, mem_bmp);
+
+                let (title, body, flags, hovered) = MSG_MODAL_DATA
+                    .get()
+                    .and_then(|d| d.lock().ok())
+                    .map(|g| g.clone())
+                    .unwrap_or_else(|| ("InksLab".into(), String::new(), 0x40, false));
+
+                // Clean white card with subtle border
+                let bg_br = CreateSolidBrush(0x00FF_FFFF);
+                let brd_pen = CreatePen(0, 2, 0x00E7_E4E4);
+                let ob = SelectObject(mem_dc, bg_br);
+                let op = SelectObject(mem_dc, brd_pen);
+                RoundRect(mem_dc, 0, 0, cw, ch, 18, 18);
+
+                // Accent icon badge (warn=amber, err=red, info=obsidian/green)
+                let (ico_bg, ico_fg, is_warn) = if (flags & 0x30) == 0x30 {
+                    (0x00C7_F3FE, 0x0006_77D9, true)
+                } else if (flags & 0x10) == 0x10 {
+                    (0x00E2_E2FE, 0x0026_26DC, true)
+                } else {
+                    (0x00E7_FCDC, 0x004A_A316, false)
+                };
+                let ib_br = CreateSolidBrush(ico_bg);
+                let ib_pen = CreatePen(0, 1, ico_bg);
+                SelectObject(mem_dc, ib_br);
+                SelectObject(mem_dc, ib_pen);
+                RoundRect(mem_dc, 24, 22, 68, 66, 12, 12);
+
+                // Vector icon inside badge (checkmark or exclamation)
+                let ic_pen = CreatePen(0, 3, ico_fg);
+                SelectObject(mem_dc, ic_pen);
+                if is_warn {
+                    MoveToEx(mem_dc, 46, 33, 0);
+                    LineTo(mem_dc, 46, 47);
+                    MoveToEx(mem_dc, 46, 52, 0);
+                    LineTo(mem_dc, 46, 55);
+                } else {
+                    MoveToEx(mem_dc, 36, 45, 0);
+                    LineTo(mem_dc, 43, 52);
+                    LineTo(mem_dc, 56, 37);
+                }
+
+                // Close X icon top-right
+                let x_pen = CreatePen(0, 2, 0x007A_7171);
+                SelectObject(mem_dc, x_pen);
+                MoveToEx(mem_dc, cw - 33, 23, 0);
+                LineTo(mem_dc, cw - 23, 33);
+                MoveToEx(mem_dc, cw - 23, 23, 0);
+                LineTo(mem_dc, cw - 33, 33);
+
+                let f_title = CreateFontW(
+                    -18, 0, 0, 0, 700, 0, 0, 0, 1, 0, 0, 5, 0,
+                    wide("Segoe UI").as_ptr(),
+                );
+                let f_body = CreateFontW(
+                    -14, 0, 0, 0, 400, 0, 0, 0, 1, 0, 0, 5, 0,
+                    wide("Segoe UI").as_ptr(),
+                );
+                let f_btn = CreateFontW(
+                    -14, 0, 0, 0, 600, 0, 0, 0, 1, 0, 0, 5, 0,
+                    wide("Segoe UI").as_ptr(),
+                );
+
+                SetBkMode(mem_dc, 1);
+                SelectObject(mem_dc, f_title);
+                SetTextColor(mem_dc, 0x000B_0909);
+                let mut rt = Rect { left: 82, top: 22, right: cw - 48, bottom: 48 };
+                DrawTextW(mem_dc, wide(&title).as_ptr(), -1, &mut rt, 0x8024);
+
+                SelectObject(mem_dc, f_body);
+                SetTextColor(mem_dc, 0x005B_5252);
+                let mut rs = Rect { left: 82, top: 46, right: cw - 48, bottom: 66 };
+                DrawTextW(mem_dc, wide("Pemberitahuan Sistem · InksLab Client").as_ptr(), -1, &mut rs, 0x8024);
+
+                // Divider
+                let div_pen = CreatePen(0, 1, 0x00E7_E4E4);
+                SelectObject(mem_dc, div_pen);
+                MoveToEx(mem_dc, 24, 80, 0);
+                LineTo(mem_dc, cw - 24, 80);
+
+                // Message Body
+                SelectObject(mem_dc, f_body);
+                SetTextColor(mem_dc, 0x001B_1818);
+                let mut rb = Rect { left: 26, top: 94, right: cw - 26, bottom: ch - 72 };
+                DrawTextW(mem_dc, wide(&body).as_ptr(), -1, &mut rb, 0x0010);
+
+                // Styled Primary Pill Button with Check Icon ("Mengerti")
+                let btn_col = if hovered { 0x002A_2727 } else { 0x0013_1111 };
+                let btn_br = CreateSolidBrush(btn_col);
+                let btn_pen = CreatePen(0, 1, btn_col);
+                SelectObject(mem_dc, btn_br);
+                SelectObject(mem_dc, btn_pen);
+                let bx1 = cw - 156;
+                let by1 = ch - 58;
+                let bx2 = cw - 24;
+                let by2 = ch - 20;
+                RoundRect(mem_dc, bx1, by1, bx2, by2, 10, 10);
+
+                let chk_pen = CreatePen(0, 2, 0x00FF_FFFF);
+                SelectObject(mem_dc, chk_pen);
+                MoveToEx(mem_dc, bx1 + 20, by1 + 19, 0);
+                LineTo(mem_dc, bx1 + 25, by1 + 24);
+                LineTo(mem_dc, bx1 + 33, by1 + 14);
+
+                SelectObject(mem_dc, f_btn);
+                SetTextColor(mem_dc, 0x00FF_FFFF);
+                let mut rbtn = Rect { left: bx1 + 36, top: by1, right: bx2 - 12, bottom: by2 };
+                DrawTextW(mem_dc, wide("Mengerti").as_ptr(), -1, &mut rbtn, 0x0025);
+
+                BitBlt(hdc, 0, 0, cw, ch, mem_dc, 0, 0, 0x00CC_0020);
+                SelectObject(mem_dc, ob);
+                SelectObject(mem_dc, op);
+                SelectObject(mem_dc, old_bmp);
+                DeleteObject(mem_bmp);
+                DeleteDC(mem_dc);
+                DeleteObject(bg_br);
+                DeleteObject(brd_pen);
+                DeleteObject(ib_br);
+                DeleteObject(ib_pen);
+                DeleteObject(ic_pen);
+                DeleteObject(x_pen);
+                DeleteObject(div_pen);
+                DeleteObject(btn_br);
+                DeleteObject(btn_pen);
+                DeleteObject(chk_pen);
+                DeleteObject(f_title);
+                DeleteObject(f_body);
+                DeleteObject(f_btn);
+            }
+            EndPaint(w, &ps);
+            0
+        }
+        _ => DefWindowProcW(w, m, a, b),
+    }
+}
+
 fn show_msg(title: &str, msg: &str, flags: u32) {
+    let store = MSG_MODAL_DATA.get_or_init(|| Mutex::new((String::new(), String::new(), 0x40, false)));
+    if let Ok(mut g) = store.lock() {
+        *g = (title.to_string(), msg.to_string(), flags, false);
+    }
     unsafe {
-        // MB_SYSTEMMODAL (0x1000) | MB_SETFOREGROUND (0x10000) agar selalu muncul di atas layar siswa
-        MessageBoxW(
-            0,
-            wide(msg).as_ptr(),
+        let inst = GetModuleHandleW(0);
+        let cls = wide("InksLabClientModal");
+        if !MSG_MODAL_CLASS_REG.swap(true, Ordering::SeqCst) {
+            let wc = WndClassW {
+                style: 0,
+                proc: client_msg_modal_proc,
+                extra: 0,
+                window: 0,
+                instance: inst,
+                icon: 0,
+                cursor: LoadCursorW(0, 32512),
+                brush: 0,
+                menu: 0,
+                name: cls.as_ptr(),
+            };
+            RegisterClassW(&wc);
+        }
+        let line_cnt = msg.lines().count().max(2).min(12) as i32;
+        let mw = 480;
+        let mh = (195 + line_cnt * 20).clamp(220, 440);
+        let sw = GetSystemMetrics(0).max(800);
+        let sh = GetSystemMetrics(1).max(600);
+        let mx = (sw - mw) / 2;
+        let my = (sh - mh) / 2;
+        let hwnd = CreateWindowExW(
+            0x0000_0008, // WS_EX_TOPMOST
+            cls.as_ptr(),
             wide(title).as_ptr(),
-            flags | 0x0001_1000,
+            0x8000_0000, // WS_POPUP
+            mx,
+            my,
+            mw,
+            mh,
+            0,
+            0,
+            inst,
+            0,
         );
+        if hwnd == 0 {
+            MessageBoxW(0, wide(msg).as_ptr(), wide(title).as_ptr(), flags | 0x0001_1000);
+            return;
+        }
+        let rgn = CreateRoundRectRgn(0, 0, mw + 1, mh + 1, 18, 18);
+        if rgn != 0 {
+            SetWindowRgn(hwnd, rgn, 1);
+        }
+        ShowWindow(hwnd, 5);
+        UpdateWindow(hwnd);
+        SetForegroundWindow(hwnd);
+        let mut wmsg = [0u64; 8];
+        while GetMessageW(wmsg.as_mut_ptr(), 0, 0, 0) > 0 {
+            TranslateMessage(wmsg.as_ptr());
+            DispatchMessageW(wmsg.as_ptr());
+        }
     }
 }
 
@@ -1335,22 +1623,6 @@ unsafe extern "system" fn lock_overlay_proc(w: isize, m: u32, a: usize, b: isize
                 let by = cy + 28;
                 RoundRect(hdc, bx, by, bx + 64, by + 64, 18, 18);
 
-                let f_icon = CreateFontW(
-                    -28,
-                    0,
-                    0,
-                    0,
-                    700,
-                    0,
-                    0,
-                    0,
-                    1,
-                    0,
-                    0,
-                    5,
-                    0,
-                    wide("Segoe UI").as_ptr(),
-                );
                 let f_title = CreateFontW(
                     -24,
                     0,
@@ -1401,15 +1673,30 @@ unsafe extern "system" fn lock_overlay_proc(w: isize, m: u32, a: usize, b: isize
                 );
 
                 SetBkMode(hdc, 1);
-                SelectObject(hdc, f_icon);
-                SetTextColor(hdc, 0x00FF_FFFF);
-                let mut r_ic = Rect {
-                    left: bx,
-                    top: by,
-                    right: bx + 64,
-                    bottom: by + 64,
-                };
-                DrawTextW(hdc, wide("IL").as_ptr(), -1, &mut r_ic, 0x0025);
+                // Vector Padlock Icon inside badge
+                let lock_pen = CreatePen(0, 3, 0x00FF_FFFF);
+                let old_lp = SelectObject(hdc, lock_pen);
+                // Shackle arch
+                MoveToEx(hdc, bx + 22, by + 30, 0);
+                LineTo(hdc, bx + 22, by + 20);
+                LineTo(hdc, bx + 27, by + 15);
+                LineTo(hdc, bx + 37, by + 15);
+                LineTo(hdc, bx + 42, by + 20);
+                LineTo(hdc, bx + 42, by + 30);
+                // Lock body
+                let body_br = CreateSolidBrush(0x00FF_FFFF);
+                SelectObject(hdc, body_br);
+                RoundRect(hdc, bx + 17, by + 29, bx + 47, by + 49, 6, 6);
+                let key_br = CreateSolidBrush(0x0013_1111);
+                let key_pen = CreatePen(0, 2, 0x0013_1111);
+                SelectObject(hdc, key_br);
+                SelectObject(hdc, key_pen);
+                RoundRect(hdc, bx + 29, by + 36, bx + 35, by + 43, 3, 3);
+                SelectObject(hdc, old_lp);
+                DeleteObject(lock_pen);
+                DeleteObject(body_br);
+                DeleteObject(key_br);
+                DeleteObject(key_pen);
 
                 SelectObject(hdc, f_title);
                 SetTextColor(hdc, 0x001F_1F1F);
@@ -1476,7 +1763,6 @@ unsafe extern "system" fn lock_overlay_proc(w: isize, m: u32, a: usize, b: isize
                 DeleteObject(pri_pen);
                 DeleteObject(tint_br);
                 DeleteObject(tint_pen);
-                DeleteObject(f_icon);
                 DeleteObject(f_title);
                 DeleteObject(f_body);
                 DeleteObject(f_sub);
@@ -1599,11 +1885,22 @@ fn execute_remote_input(payload: &str) {
     const MOUSEEVENTF_RIGHTDOWN: u32 = 0x0008;
     const MOUSEEVENTF_RIGHTUP: u32 = 0x0010;
     const MOUSEEVENTF_WHEEL: u32 = 0x0800;
-    const MOUSEEVENTF_ABSOLUTE: u32 = 0x8000 | 0x4000; // ABSOLUTE | VIRTUALDESK
+    const MOUSEEVENTF_ABSOLUTE: u32 = 0x8000; // Primary monitor 0..65535 matches capture_desktop_bgr
     const KEYEVENTF_KEYUP: u32 = 0x0002;
     const KEYEVENTF_UNICODE: u32 = 0x0004;
 
+    let sync_cursor_pos = |dx: i32, dy: i32| unsafe {
+        let sw = GetSystemMetrics(0).max(1) as i64;
+        let sh = GetSystemMetrics(1).max(1) as i64;
+        let px = ((dx.clamp(0, 65535) as i64 * (sw - 1)) / 65535) as i32;
+        let py = ((dy.clamp(0, 65535) as i64 * (sh - 1)) / 65535) as i32;
+        let _ = SetCursorPos(px, py);
+    };
+
     let send_mouse = |dx: i32, dy: i32, data: u32, flags: u32| {
+        if (flags & MOUSEEVENTF_ABSOLUTE) != 0 {
+            sync_cursor_pos(dx, dy);
+        }
         let inp = WinInput {
             input_type: 0,
             _pad: 0,
@@ -1647,24 +1944,30 @@ fn execute_remote_input(payload: &str) {
     SCREEN_FAST_UNTIL.store(now() + 25, Ordering::Relaxed);
     match kind {
         "MM" => send_mouse(p1, p2, 0, MOUSEEVENTF_MOVE | MOUSEEVENTF_ABSOLUTE),
-        "MLD" => send_mouse(
-            p1,
-            p2,
-            0,
-            MOUSEEVENTF_MOVE | MOUSEEVENTF_ABSOLUTE | MOUSEEVENTF_LEFTDOWN,
-        ),
+        "MLD" => {
+            send_mouse(
+                p1,
+                p2,
+                0,
+                MOUSEEVENTF_MOVE | MOUSEEVENTF_ABSOLUTE | MOUSEEVENTF_LEFTDOWN,
+            );
+            thread::sleep(Duration::from_millis(12));
+        }
         "MLU" => send_mouse(
             p1,
             p2,
             0,
             MOUSEEVENTF_MOVE | MOUSEEVENTF_ABSOLUTE | MOUSEEVENTF_LEFTUP,
         ),
-        "MRD" => send_mouse(
-            p1,
-            p2,
-            0,
-            MOUSEEVENTF_MOVE | MOUSEEVENTF_ABSOLUTE | MOUSEEVENTF_RIGHTDOWN,
-        ),
+        "MRD" => {
+            send_mouse(
+                p1,
+                p2,
+                0,
+                MOUSEEVENTF_MOVE | MOUSEEVENTF_ABSOLUTE | MOUSEEVENTF_RIGHTDOWN,
+            );
+            thread::sleep(Duration::from_millis(12));
+        }
         "MRU" => send_mouse(
             p1,
             p2,
@@ -1672,12 +1975,16 @@ fn execute_remote_input(payload: &str) {
             MOUSEEVENTF_MOVE | MOUSEEVENTF_ABSOLUTE | MOUSEEVENTF_RIGHTUP,
         ),
         "MW" => send_mouse(0, 0, p1 as u32, MOUSEEVENTF_WHEEL),
-        "KD" => send_key(p1 as u16, 0, 0),
+        "KD" => {
+            send_key(p1 as u16, 0, 0);
+            thread::sleep(Duration::from_millis(10));
+        }
         "KU" => send_key(p1 as u16, 0, KEYEVENTF_KEYUP),
         "KC" => {
             let ch = p1 as u16;
             if ch >= 32 {
                 send_key(0, ch, KEYEVENTF_UNICODE);
+                thread::sleep(Duration::from_millis(6));
                 send_key(0, ch, KEYEVENTF_UNICODE | KEYEVENTF_KEYUP);
             }
         }
@@ -2033,19 +2340,144 @@ fn stop_broadcast_viewer() {
     }
 }
 
-fn apply_web_blocker(domains_csv: &str, enable: bool) {
-    let hosts_path = PathBuf::from(r"C:\Windows\System32\drivers\etc\hosts");
-    let Ok(existing) = fs::read_to_string(&hosts_path) else {
+static BLOCKED_DOMAINS: OnceLock<Mutex<Vec<String>>> = OnceLock::new();
+static PAC_SERVER_STARTED: AtomicBool = AtomicBool::new(false);
+
+fn blocked_store() -> &'static Mutex<Vec<String>> {
+    BLOCKED_DOMAINS.get_or_init(|| Mutex::new(Vec::new()))
+}
+
+fn blocked_domains_file() -> PathBuf {
+    let base = std::env::var_os("LOCALAPPDATA")
+        .or_else(|| std::env::var_os("APPDATA"))
+        .map(PathBuf::from)
+        .unwrap_or_else(std::env::temp_dir);
+    let dir = base.join("InksLab");
+    let _ = fs::create_dir_all(&dir);
+    dir.join("blocked_domains.txt")
+}
+
+fn ensure_pac_server_running() {
+    if PAC_SERVER_STARTED.swap(true, Ordering::SeqCst) {
         return;
-    };
-    let marker = "# InksLab-Block";
-    let mut lines: Vec<String> = existing
-        .lines()
-        .filter(|l| !l.contains(marker))
-        .map(|s| s.to_string())
-        .collect();
+    }
+    thread::spawn(|| {
+        let Ok(listener) = std::net::TcpListener::bind("127.0.0.1:47829") else {
+            return;
+        };
+        for mut stream in listener.incoming().flatten() {
+            let _ = stream.set_read_timeout(Some(Duration::from_millis(500)));
+            let mut req_buf = [0u8; 512];
+            let _ = stream.read(&mut req_buf);
+            let doms = blocked_store()
+                .lock()
+                .ok()
+                .map(|g| g.clone())
+                .unwrap_or_default();
+            let mut checks = String::new();
+            for d in &doms {
+                let clean = d.replace(['"', '\\', '\'', '\r', '\n'], "");
+                if !clean.is_empty() {
+                    checks.push_str(&format!(
+                        "if (h === \"{clean}\" || dnsDomainIs(h, \".{clean}\")) return \"PROXY 127.0.0.1:1\";\n"
+                    ));
+                }
+            }
+            let pac = format!(
+                "function FindProxyForURL(url, host) {{\nvar h = host.toLowerCase();\n{checks}return \"DIRECT\";\n}}\n"
+            );
+            let resp = format!(
+                "HTTP/1.1 200 OK\r\nContent-Type: application/x-ns-proxy-autoconfig\r\nCache-Control: no-store\r\nContent-Length: {}\r\nConnection: close\r\n\r\n{pac}",
+                pac.len()
+            );
+            let _ = stream.write_all(resp.as_bytes());
+            let _ = stream.flush();
+        }
+    });
+}
+
+fn set_wininet_pac(enable: bool) {
+    let sub = wide(r"Software\Microsoft\Windows\CurrentVersion\Internet Settings");
+    let val_name = wide("AutoConfigURL");
+    unsafe {
+        if enable {
+            let url = format!("http://127.0.0.1:47829/block.pac?v={}", now());
+            let w_url = wide(&url);
+            let _ = RegSetKeyValueW(
+                HKEY_CURRENT_USER,
+                sub.as_ptr(),
+                val_name.as_ptr(),
+                REG_SZ,
+                w_url.as_ptr() as *const u8,
+                (w_url.len() * 2) as u32,
+            );
+        } else {
+            let _ = RegDeleteKeyValueW(HKEY_CURRENT_USER, sub.as_ptr(), val_name.as_ptr());
+        }
+        notify_wininet_refresh();
+    }
+}
+
+fn check_and_enforce_blocked_tab(app: &str, title: &str) {
+    let app_l = app.to_ascii_lowercase();
+    let is_browser = ["chrome", "msedge", "firefox", "opera", "brave", "vivaldi"]
+        .iter()
+        .any(|b| app_l.contains(b));
+    if !is_browser {
+        return;
+    }
+    let doms = blocked_store()
+        .lock()
+        .ok()
+        .map(|g| g.clone())
+        .unwrap_or_default();
+    if doms.is_empty() {
+        return;
+    }
+    let title_l = title.to_ascii_lowercase();
+    let matched = doms.iter().any(|d| {
+        let base = d
+            .trim_start_matches("www.")
+            .split('.')
+            .next()
+            .unwrap_or(d);
+        (d.len() >= 4 && title_l.contains(d.as_str()))
+            || (base.len() >= 4 && title_l.contains(base))
+    });
+    if matched {
+        // Kirim Ctrl+W untuk menutup tab terlarang secara instan
+        let send_vk = |vk: u16, up: bool| {
+            let inp = WinInput {
+                input_type: 1,
+                _pad: 0,
+                u: InputUnion {
+                    ki: KeybdInput {
+                        w_vk: vk,
+                        w_scan: 0,
+                        dw_flags: if up { 0x0002 } else { 0 },
+                        time: 0,
+                        _pad: 0,
+                        dw_extra_info: 0,
+                        _pad2: [0; 8],
+                    },
+                },
+            };
+            unsafe {
+                let _ = SendInput(1, &inp, std::mem::size_of::<WinInput>() as i32);
+            }
+        };
+        send_vk(0x11, false); // VK_CONTROL down
+        send_vk(0x57, false); // 'W' down
+        thread::sleep(Duration::from_millis(15));
+        send_vk(0x57, true);
+        send_vk(0x11, true);
+    }
+}
+
+fn apply_web_blocker(domains_csv: &str, enable: bool) {
+    let mut parsed: Vec<String> = Vec::new();
     if enable {
-        for raw in domains_csv.split([',', ';', ' ']) {
+        for raw in domains_csv.split([',', ';', ' ', '\n']) {
             let dom: String = raw
                 .trim()
                 .trim_start_matches("http://")
@@ -2057,21 +2489,51 @@ fn apply_web_blocker(domains_csv: &str, enable: bool) {
                 .filter(|c| c.is_ascii_alphanumeric() || matches!(*c, '.' | '-'))
                 .collect::<String>()
                 .to_ascii_lowercase();
-            if dom.contains('.') && dom.len() >= 4 {
+            if dom.contains('.') && dom.len() >= 4 && !parsed.contains(&dom) {
+                parsed.push(dom);
+            }
+        }
+    }
+
+    // Simpan ke memori & file lokal agar bertahan saat restart
+    if let Ok(mut g) = blocked_store().lock() {
+        *g = parsed.clone();
+    }
+    let _ = fs::write(blocked_domains_file(), parsed.join(","));
+
+    // Layer 1 (Zero-Admin): PAC Proxy Lokal di 127.0.0.1:47829 + HKCU AutoConfigURL
+    if enable && !parsed.is_empty() {
+        ensure_pac_server_running();
+        set_wininet_pac(true);
+    } else {
+        set_wininet_pac(false);
+    }
+
+    // Layer 2 (Admin, opsional): Update C:\Windows\System32\drivers\etc\hosts + flushdns
+    let hosts_path = PathBuf::from(r"C:\Windows\System32\drivers\etc\hosts");
+    if let Ok(existing) = fs::read_to_string(&hosts_path) {
+        let marker = "# InksLab-Block";
+        let mut lines: Vec<String> = existing
+            .lines()
+            .filter(|l| !l.contains(marker))
+            .map(|s| s.to_string())
+            .collect();
+        if enable {
+            for dom in &parsed {
                 lines.push(format!("0.0.0.0\t{dom}\t{marker}"));
                 if !dom.starts_with("www.") {
                     lines.push(format!("0.0.0.0\twww.{dom}\t{marker}"));
                 }
             }
         }
-    }
-    let mut out = lines.join("\r\n");
-    out.push_str("\r\n");
-    if fs::write(&hosts_path, out).is_ok() {
-        let _ = Command::new("ipconfig.exe")
-            .args(["/flushdns"])
-            .creation_flags(CREATE_NO_WINDOW)
-            .spawn();
+        let mut out = lines.join("\r\n");
+        out.push_str("\r\n");
+        if fs::write(&hosts_path, out).is_ok() {
+            let _ = Command::new("ipconfig.exe")
+                .args(["/flushdns"])
+                .creation_flags(CREATE_NO_WINDOW)
+                .spawn();
+        }
     }
 }
 
@@ -2314,27 +2776,105 @@ fn capture_desktop_bgr(dst_w: i32, dst_h: i32) -> Option<Vec<u8>> {
     }
 }
 
-fn upload_screen_snapshot(addr: SocketAddr, secret_key: String, pc_name: String) {
-    let w = 240i32;
-    let h = 135i32;
+static FAST_CTRL_ACTIVE: AtomicBool = AtomicBool::new(false);
+
+fn upload_screen_snapshot(addr: SocketAddr, secret_key: String, pc_name: String, hd: bool) {
+    let (w, h) = if hd { (960i32, 540i32) } else { (480i32, 270i32) };
     let Some(bgr) = capture_desktop_bgr(w, h) else {
         return;
     };
+    let rle = encode_bgr_to_rle565(w as u16, h as u16, &bgr);
     let ts = now();
     let sig = sign_text(
         &secret_key,
-        &format!("SCREENBIN|{ts}|{pc_name}|{w}|{h}|{}", bgr.len()),
+        &format!("SCREENRLE|{ts}|{pc_name}|{w}|{h}|{}", rle.len()),
     );
-    let hdr = format!("SCREENBIN|{ts}|{sig}|{pc_name}|{w}|{h}|{}\n", bgr.len());
-    if let Ok(mut stream) = TcpStream::connect_timeout(&addr, Duration::from_millis(2000)) {
-        let _ = stream.set_write_timeout(Some(Duration::from_secs(5)));
-        let _ = stream.set_read_timeout(Some(Duration::from_secs(3)));
-        if stream.write_all(hdr.as_bytes()).is_ok() && stream.write_all(&bgr).is_ok() {
+    let hdr = format!("SCREENRLE|{ts}|{sig}|{pc_name}|{w}|{h}|{}\n", rle.len());
+    if let Ok(mut stream) = TcpStream::connect_timeout(&addr, Duration::from_millis(1200)) {
+        let _ = stream.set_write_timeout(Some(Duration::from_secs(3)));
+        let _ = stream.set_read_timeout(Some(Duration::from_secs(2)));
+        if stream.write_all(hdr.as_bytes()).is_ok() && stream.write_all(&rle).is_ok() {
             let _ = stream.flush();
             let mut ack = [0u8; 8];
             let _ = stream.read(&mut ack);
         }
     }
+}
+
+fn poll_fast_commands_tcp(
+    addr: SocketAddr,
+    secret_key: &str,
+    pc_name: &str,
+    seen_cmd_ids: &mut HashSet<String>,
+) -> bool {
+    let Ok(mut stream) = TcpStream::connect_timeout(&addr, Duration::from_millis(400)) else {
+        return false;
+    };
+    let _ = stream.set_read_timeout(Some(Duration::from_millis(700)));
+    let _ = stream.set_write_timeout(Some(Duration::from_millis(700)));
+    let ts = now();
+    let sig = sign_text(secret_key, &format!("POLL|{ts}|{pc_name}"));
+    let req = format!("POLL|{ts}|{sig}|{pc_name}\n");
+    if stream.write_all(req.as_bytes()).is_err() {
+        return false;
+    }
+    let mut reader = BufReader::new(stream);
+    let mut resp_line = String::new();
+    while reader.read_line(&mut resp_line).unwrap_or(0) > 0 {
+        let trimmed = resp_line.trim();
+        if trimmed == "OK" || trimmed == "END" {
+            break;
+        }
+        let parts: Vec<&str> = trimmed.splitn(6, '|').collect();
+        if parts.len() == 6 && parts[0] == "CMD" {
+            let cmd_id = parts[1];
+            let c_ts = parts[2].parse::<u64>().unwrap_or(0);
+            let c_sig = parts[3];
+            let action = parts[4];
+            let payload = parts[5];
+            let signed_body = format!("CMD|{cmd_id}|{c_ts}|{action}|{payload}");
+            if !seen_cmd_ids.contains(cmd_id) && verify_text(secret_key, &signed_body, c_sig) {
+                seen_cmd_ids.insert(cmd_id.to_string());
+                if seen_cmd_ids.len() > 512 {
+                    seen_cmd_ids.clear();
+                }
+                if action == "SCREEN" {
+                    SCREEN_FAST_UNTIL.store(now() + 25, Ordering::Relaxed);
+                } else if action == "UPDATE" {
+                    OTA_UPDATE_REQUESTED.store(true, Ordering::Relaxed);
+                } else if action == "PUSHFILE" {
+                    let sk = secret_key.to_string();
+                    let fid = payload.trim().to_string();
+                    thread::spawn(move || download_pushed_file(addr, sk, fid));
+                } else {
+                    execute_verified_command(action, payload);
+                }
+            }
+        }
+        resp_line.clear();
+    }
+    true
+}
+
+fn ensure_fast_control_loop(addr: SocketAddr, secret_key: String, pc_name: String) {
+    if FAST_CTRL_ACTIVE.swap(true, Ordering::SeqCst) {
+        return;
+    }
+    thread::spawn(move || {
+        let mut seen: HashSet<String> = HashSet::new();
+        let mut last_frame = std::time::Instant::now()
+            .checked_sub(Duration::from_secs(1))
+            .unwrap_or_else(std::time::Instant::now);
+        while now() <= SCREEN_FAST_UNTIL.load(Ordering::Relaxed) {
+            let _ = poll_fast_commands_tcp(addr, &secret_key, &pc_name, &mut seen);
+            if last_frame.elapsed() >= Duration::from_millis(180) {
+                last_frame = std::time::Instant::now();
+                upload_screen_snapshot(addr, secret_key.clone(), pc_name.clone(), true);
+            }
+            thread::sleep(Duration::from_millis(60));
+        }
+        FAST_CTRL_ACTIVE.store(false, Ordering::SeqCst);
+    });
 }
 
 fn try_ota_update(
@@ -2601,10 +3141,15 @@ fn send_report_tcp(
                     seen_cmd_ids.clear();
                 }
                 if action == "SCREEN" {
+                    let is_hd = payload.trim().eq_ignore_ascii_case("HD")
+                        || payload.trim() == "1";
                     SCREEN_FAST_UNTIL.store(now() + 25, Ordering::Relaxed);
                     let pc_n = tsv_line.split('\t').next().unwrap_or("PC").to_string();
                     let sk = secret_key.to_string();
-                    thread::spawn(move || upload_screen_snapshot(addr, sk, pc_n));
+                    let pc_c = pc_n.clone();
+                    let sk_c = sk.clone();
+                    thread::spawn(move || upload_screen_snapshot(addr, sk, pc_n, is_hd));
+                    ensure_fast_control_loop(addr, sk_c, pc_c);
                 } else if action == "UPDATE" {
                     OTA_UPDATE_REQUESTED.store(true, Ordering::Relaxed);
                 } else if action == "PUSHFILE" {
@@ -2788,6 +3333,13 @@ fn main() {
 
     let mut cached_master: Option<SocketAddr> = None;
     let mut seen_cmd_ids: HashSet<String> = HashSet::new();
+    // Pulihkan daftar blokir situs jika sebelumnya aktif
+    if let Ok(saved_blk) = fs::read_to_string(blocked_domains_file()) {
+        if !saved_blk.trim().is_empty() {
+            apply_web_blocker(&saved_blk, true);
+        }
+    }
+
     let mut last_auto_screen: u64 = 0;
     let mut last_ota_check: u64 = 0;
     let mut last_act_key = String::new();
@@ -2945,6 +3497,7 @@ fn main() {
                 let ts_now = now();
                 // Kirim riwayat jendela aktif (aplikasi & tab browser) setiap kali berubah
                 if let Some((app_name, win_title)) = get_active_window_info() {
+                    check_and_enforce_blocked_tab(&app_name, &win_title);
                     let act_key = format!("{app_name}|{win_title}");
                     if act_key != last_act_key {
                         last_act_key = act_key;
@@ -2955,11 +3508,11 @@ fn main() {
                         });
                     }
                 }
-                if ts_now.saturating_sub(last_auto_screen) >= 10 {
+                if ts_now.saturating_sub(last_auto_screen) >= 8 {
                     last_auto_screen = ts_now;
                     let sk = cfg.secret_key.clone();
                     let pc_n = pc.clone();
-                    thread::spawn(move || upload_screen_snapshot(addr, sk, pc_n));
+                    thread::spawn(move || upload_screen_snapshot(addr, sk, pc_n, false));
                 }
                 // Auto-Update OTA otomatis setiap 60 detik atau langsung saat diminta Master
                 let ota_forced = OTA_UPDATE_REQUESTED.swap(false, Ordering::Relaxed);

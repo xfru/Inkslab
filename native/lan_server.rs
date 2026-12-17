@@ -64,6 +64,7 @@ pub struct AdminConfig {
     pub portal_allow_resubmit: bool,
     pub lab_list: Vec<String>,
     pub users: Vec<UserAccount>,
+    pub blocked_domains: String,
 }
 
 const ADMIN_CFG_OBF_KEY: &[u8] = b"LabNexa-v2-AdminConfig-LocalSeal-2026";
@@ -186,6 +187,11 @@ impl AdminConfig {
                 }
                 ulist
             },
+            blocked_domains: lines
+                .get(18)
+                .map(|s| s.trim().to_string())
+                .filter(|s| !s.is_empty())
+                .unwrap_or_else(|| "youtube.com, tiktok.com, instagram.com, chatgpt.com".to_string()),
         })
     }
 
@@ -244,7 +250,7 @@ impl AdminConfig {
             .collect::<Vec<_>>()
             .join(";");
         let plain = format!(
-            "{}\n{}\n{}\n{}\n{}\n{}\n{}\n{}\n{}\n{}\n{}\n{}\n{}\n{}\n{}\n{}\n{}\n{}",
+            "{}\n{}\n{}\n{}\n{}\n{}\n{}\n{}\n{}\n{}\n{}\n{}\n{}\n{}\n{}\n{}\n{}\n{}\n{}",
             self.lab_name.replace(['\r', '\n'], " ").trim(),
             self.secret_key.replace(['\r', '\n'], " ").trim(),
             self.password_salt.replace(['\r', '\n'], " ").trim(),
@@ -271,6 +277,7 @@ impl AdminConfig {
             if self.portal_allow_resubmit { "1" } else { "0" },
             labs_line,
             users_line,
+            self.blocked_domains.replace(['\r', '\n'], " ").trim(),
         );
         let enc = xor_stream(ADMIN_CFG_OBF_KEY, plain.as_bytes());
         fs::write(Self::config_path(), enc)
@@ -302,6 +309,7 @@ pub struct ScreenFrame {
 pub struct ClientActivity {
     pub timestamp: u64,
     pub pc: String,
+    pub lab: String,
     pub app: String,
     pub title: String,
     pub flagged: bool,
@@ -455,9 +463,11 @@ impl LanHub {
             let q = guard.cmd_queues.entry(key).or_default();
             if action == "SCREEN" {
                 q.retain(|c| c.action != "SCREEN");
+            } else if action == "INPUT" && payload.starts_with("MM:") {
+                q.retain(|c| !(c.action == "INPUT" && c.payload.starts_with("MM:")));
             }
             q.push(cmd);
-            if q.len() > 24 {
+            if q.len() > 64 {
                 q.remove(0);
             }
         }
@@ -528,9 +538,18 @@ fn handle_tcp_client(stream: TcpStream, hub: Arc<Mutex<LanHub>>) {
                     .unwrap_or(false);
                 if !is_dup {
                     let flagged = is_flagged_activity(app_raw, title_raw);
+                    let lab_name = guard
+                        .live_reports
+                        .get(&pc_raw.to_ascii_uppercase())
+                        .and_then(|(tsv, _, _)| tsv.split('\t').nth(1))
+                        .map(|s| s.trim())
+                        .filter(|s| !s.is_empty())
+                        .unwrap_or("Umum")
+                        .to_string();
                     guard.activities.push(ClientActivity {
                         timestamp: now(),
                         pc: pc_raw.to_string(),
+                        lab: lab_name,
                         app: if app_raw.is_empty() {
                             "Aplikasi".to_string()
                         } else {
@@ -550,6 +569,103 @@ fn handle_tcp_client(stream: TcpStream, hub: Arc<Mutex<LanHub>>) {
         return;
     }
 
+    // Format Polling Perintah Cepat (Kendali Langsung / Remote Viewer): POLL|<ts>|<hmac>|<pc>
+    if trimmed.starts_with("POLL|") {
+        let pp: Vec<&str> = trimmed.splitn(4, '|').collect();
+        if pp.len() != 4 {
+            return;
+        }
+        let p_ts = pp[1].parse::<u64>().unwrap_or(0);
+        let p_sig = pp[2];
+        let pc_raw = pp[3].trim();
+        if !valid(pc_raw) {
+            return;
+        }
+        let pc_key = pc_raw.to_ascii_uppercase();
+        let (secret_key, pending_cmds) = {
+            let Ok(mut guard) = hub.lock() else {
+                return;
+            };
+            if !verify_text(&guard.secret_key, &format!("POLL|{p_ts}|{pc_raw}"), p_sig) {
+                return;
+            }
+            let cur = now();
+            let cmds = guard.cmd_queues.remove(&pc_key).unwrap_or_default();
+            let fresh: Vec<PendingCmd> = cmds
+                .into_iter()
+                .filter(|c| cur.saturating_sub(c.created_at) <= 120)
+                .collect();
+            (guard.secret_key.clone(), fresh)
+        };
+        let mut stream = reader.into_inner();
+        if pending_cmds.is_empty() {
+            let _ = stream.write_all(b"OK\n");
+        } else {
+            for c in pending_cmds {
+                let ts = now();
+                let body = format!("CMD|{}|{ts}|{}|{}", c.id, c.action, c.payload);
+                let sig = sign_text(&secret_key, &body);
+                let wire = format!("CMD|{}|{ts}|{sig}|{}|{}\n", c.id, c.action, c.payload);
+                let _ = stream.write_all(wire.as_bytes());
+            }
+            let _ = stream.write_all(b"END\n");
+        }
+        let _ = stream.flush();
+        return;
+    }
+
+    // Format Cuplikan Layar HD Terkompresi (RLE565): SCREENRLE|<ts>|<hmac>|<pc>|<w>|<h>|<len>\n<rle_bytes>
+    if trimmed.starts_with("SCREENRLE|") {
+        let sp: Vec<&str> = trimmed.splitn(7, '|').collect();
+        if sp.len() != 7 {
+            return;
+        }
+        let s_ts = sp[1].parse::<u64>().unwrap_or(0);
+        let s_sig = sp[2];
+        let pc_raw = sp[3].trim();
+        let w = sp[4].parse::<u32>().unwrap_or(0);
+        let h = sp[5].parse::<u32>().unwrap_or(0);
+        let rlen = sp[6].parse::<usize>().unwrap_or(0);
+        if !valid(pc_raw) || w == 0 || h == 0 || w > 1280 || h > 720 || rlen == 0 || rlen > 3 * 1024 * 1024 {
+            return;
+        }
+        let sig_ok = hub
+            .lock()
+            .ok()
+            .map(|g| {
+                verify_text(
+                    &g.secret_key,
+                    &format!("SCREENRLE|{s_ts}|{pc_raw}|{w}|{h}|{rlen}"),
+                    s_sig,
+                )
+            })
+            .unwrap_or(false);
+        if !sig_ok {
+            return;
+        }
+        let mut rle = vec![0u8; rlen];
+        if reader.read_exact(&mut rle).is_err() {
+            return;
+        }
+        if let Some((dw, dh, bgr)) = decode_rle565_to_bgr(&rle) {
+            if let Ok(mut guard) = hub.lock() {
+                guard.live_screens.insert(
+                    pc_raw.to_ascii_uppercase(),
+                    ScreenFrame {
+                        width: dw,
+                        height: dh,
+                        bgr,
+                        timestamp: now(),
+                    },
+                );
+            }
+        }
+        let mut stream = reader.into_inner();
+        let _ = stream.write_all(b"OK\n");
+        let _ = stream.flush();
+        return;
+    }
+
     // Format Cuplikan Layar Biner Cepat dari Agent: SCREENBIN|<ts>|<hmac>|<pc>|<w>|<h>|<len>\n<raw_bgr>
     if trimmed.starts_with("SCREENBIN|") {
         let sp: Vec<&str> = trimmed.splitn(7, '|').collect();
@@ -563,7 +679,7 @@ fn handle_tcp_client(stream: TcpStream, hub: Arc<Mutex<LanHub>>) {
         let h = sp[5].parse::<u32>().unwrap_or(0);
         let blen = sp[6].parse::<usize>().unwrap_or(0);
         let expected_len = (w as usize) * (h as usize) * 3;
-        if !valid(pc_raw) || w == 0 || h == 0 || w > 480 || h > 270 || blen != expected_len {
+        if !valid(pc_raw) || w == 0 || h == 0 || w > 960 || h > 540 || blen != expected_len {
             return;
         }
         let sig_ok = hub

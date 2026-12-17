@@ -751,6 +751,13 @@ const ID_RM_DIRECT: i32 = 488;
 const ID_RM_SAVE_SHOT: i32 = 489;
 
 // Modal Control IDs
+const ID_HIST_LAB_BTN: i32 = 241;
+const ID_DASH_TOP_BTN: i32 = 242;
+const ID_SET_COPY_PS: i32 = 243;
+const ID_BLK_PRESET_SOC: i32 = 244;
+const ID_BLK_PRESET_GAME: i32 = 245;
+const ID_BLK_PRESET_AI: i32 = 246;
+const ID_SET_CHANGE_PW: i32 = 247;
 const ID_MODAL_ED1: i32 = 301;
 const ID_MODAL_ED2: i32 = 302;
 const ID_MODAL_ED3: i32 = 303;
@@ -904,6 +911,7 @@ struct LayoutMetrics {
     page_hdr: Rect,
     kpi_cards: [Rect; 4],
     dash_chart_card: Rect,
+    dash_top_card: Rect,
     dash_health_card: Rect,
     dash_left_card: Rect,
     dash_alert_card: Rect,
@@ -1070,6 +1078,7 @@ struct UiState {
     activity_history: Vec<(String, usize)>,
     hist_filter_mode: u8, // 0 = Semua, 1 = Website/Browser, 2 = Aplikasi, 3 = Peringatan
     hist_scroll: usize,
+    hist_lab_filter: String, // "" = Semua Lab (dikelompokkan per lab)
     sched_time: String,   // "HH:MM" WIB (kosong = nonaktif)
     sched_action: String, // "SHUTDOWN" | "RESTART" | "LOCK"
     sched_last_day: u64,
@@ -1228,6 +1237,7 @@ thread_local! {
         activity_history: Vec::new(),
         hist_filter_mode: 0,
         hist_scroll: 0,
+        hist_lab_filter: String::new(),
         sched_time: String::new(),
         sched_action: "SHUTDOWN".to_string(),
         sched_last_day: 0,
@@ -2292,9 +2302,12 @@ fn button_icon(id: i32) -> Option<UiIcon> {
         }
         ID_LAB_VIEW_TABLE | ID_PORTAL_SUB_TUGAS => Some(UiIcon::Monitor),
         ID_PORTAL_SUB_MATERI => Some(UiIcon::Send),
-        ID_SET_SUB_INSTALL | ID_SET_COPY_INSTALL | ID_INL_PORTAL_SAVE => Some(UiIcon::Download),
+        ID_SET_SUB_INSTALL | ID_SET_COPY_INSTALL | ID_INL_PORTAL_SAVE | ID_SET_COPY_PS => {
+            Some(UiIcon::Download)
+        }
         ID_SET_SUB_SCHED => Some(UiIcon::Clock),
-        ID_SET_SUB_SYS => Some(UiIcon::Settings),
+        ID_SET_SUB_SYS | ID_SET_CHANGE_PW => Some(UiIcon::Settings),
+        ID_BLK_PRESET_SOC | ID_BLK_PRESET_GAME | ID_BLK_PRESET_AI => Some(UiIcon::Shield),
         _ => None,
     }
 }
@@ -2317,6 +2330,22 @@ unsafe fn draw_screen_preview(
     }
     if let Some(f) = frame {
         if !f.bgr.is_empty() && f.width > 0 && f.height > 0 {
+            let bg_br = CreateSolidBrush(0x0013_1111);
+            FillRect(hdc, &rc, bg_br);
+            DeleteObject(bg_br);
+            let fw = f.width as i64;
+            let fh = f.height as i64;
+            let (dw, dh) = if fw * (h as i64) >= fh * (w as i64) {
+                let dw = w;
+                let dh = ((fh * (w as i64)) / fw.max(1)).max(1) as i32;
+                (dw, dh)
+            } else {
+                let dh = h;
+                let dw = ((fw * (h as i64)) / fh.max(1)).max(1) as i32;
+                (dw, dh)
+            };
+            let dx = rc.left + (w - dw) / 2;
+            let dy = rc.top + (h - dh) / 2;
             let bih = BitmapInfoHeader {
                 bi_size: std::mem::size_of::<BitmapInfoHeader>() as u32,
                 bi_width: f.width as i32,
@@ -2333,10 +2362,10 @@ unsafe fn draw_screen_preview(
             SetStretchBltMode(hdc, 4);
             StretchDIBits(
                 hdc,
-                rc.left,
-                rc.top,
-                w,
-                h,
+                dx,
+                dy,
+                dw,
+                dh,
                 0,
                 0,
                 f.width as i32,
@@ -2767,13 +2796,15 @@ fn button_variant(id: i32) -> BtnVariant {
         | ID_DASH_SC_PORTAL | ID_DASH_SC_HIST | ID_HIST_FLAG_BTN | ID_HIST_EXPORT_BTN
         | ID_MENU_APP_CTRL | ID_MENU_SCHEDULE | ID_MENU_HW_HIST | ID_MENU_AUDIT | ID_MENU_USERS
         | ID_MENU_ABOUT | ID_MENU_GUIDE | ID_MENU_MOBILE_PWA | ID_MON_MAP_BTN
-        | ID_SET_COPY_INSTALL | ID_LAB_BACK_ALL | ID_SET_MANAGE_LABS | ID_RENAME_LAB_BTN => {
+        | ID_SET_COPY_INSTALL | ID_SET_COPY_PS | ID_LAB_BACK_ALL | ID_SET_MANAGE_LABS
+        | ID_RENAME_LAB_BTN | ID_BLK_PRESET_SOC | ID_BLK_PRESET_GAME | ID_BLK_PRESET_AI
+        | ID_SET_CHANGE_PW => {
             BtnVariant::SoftTintPill
         }
         ID_ABORT_BTN | ID_SHUT_ALL_BTN | ID_SHUTDOWN_BTN | ID_HIST_CLEAR_BTN | ID_INL_BLOCK_ON => {
             BtnVariant::DangerOutlinePill
         }
-        ID_LAB_DROP_BTN | ID_DASH_PERIOD_BTN => BtnVariant::DropdownPill,
+        ID_LAB_DROP_BTN | ID_DASH_PERIOD_BTN | ID_HIST_LAB_BTN => BtnVariant::DropdownPill,
         ID_TAB_ALL => BtnVariant::SegmentTab(0),
         ID_TAB_ONLINE => BtnVariant::SegmentTab(1),
         ID_TAB_OFFLINE => BtnVariant::SegmentTab(2),
@@ -2806,7 +2837,7 @@ fn button_variant(id: i32) -> BtnVariant {
         | ID_FULLSCREEN_BTN => BtnVariant::ToolIcon,
         ID_LAYOUT_TOGGLE_BTN => BtnVariant::SoftTintPill,
         ID_TOP_AVATAR_BTN => BtnVariant::AvatarCircle,
-        ID_DASH_ALL_PC_BTN | ID_DASH_ALERT_ALL_BTN => BtnVariant::GhostLink,
+        ID_DASH_ALL_PC_BTN | ID_DASH_ALERT_ALL_BTN | ID_DASH_TOP_BTN => BtnVariant::GhostLink,
         _ => BtnVariant::OutlinePill,
     }
 }
@@ -3177,10 +3208,10 @@ unsafe fn draw_pill_button(dis: &DrawItemStruct, modal_hover: i32) {
         );
         draw_chevron_down(mem_dc, w - scale(12), h / 2 + 1, scale(3), text_col);
     } else if let Some(ico) = button_icon(id) {
-        let ico_x = scale(13);
+        let ico_x = scale(12);
         draw_ui_icon(mem_dc, ico, ico_x, h / 2 + press_dy, text_col);
         let mut text_rc = Rect {
-            left: ico_x + scale(9),
+            left: ico_x + scale(10),
             top: press_dy,
             right: w - scale(6),
             bottom: h,
@@ -5471,7 +5502,33 @@ fn paint_remote_modal(w: H) {
         } else {
             "Nyalakan komputer terlebih dahulu untuk melihat layar"
         };
-        STATE.with(|st| st.borrow_mut().remote_modal.scr_rc = scr_rc);
+        // Hitung rect gambar aktual (letterboxed sesuai rasio aspek frame) agar klik mouse 1:1 akurat
+        let img_rc = if let Some(ref f) = frame {
+            if f.width > 0 && f.height > 0 {
+                let sw = (scr_rc.right - scr_rc.left).max(1);
+                let sh = (scr_rc.bottom - scr_rc.top).max(1);
+                let fw = f.width as i64;
+                let fh = f.height as i64;
+                let (dw, dh) = if fw * (sh as i64) >= fh * (sw as i64) {
+                    (sw, ((fh * (sw as i64)) / fw.max(1)).max(1) as i32)
+                } else {
+                    (((fw * (sh as i64)) / fh.max(1)).max(1) as i32, sh)
+                };
+                let dx = scr_rc.left + (sw - dw) / 2;
+                let dy = scr_rc.top + (sh - dh) / 2;
+                Rect {
+                    left: dx,
+                    top: dy,
+                    right: dx + dw,
+                    bottom: dy + dh,
+                }
+            } else {
+                scr_rc
+            }
+        } else {
+            scr_rc
+        };
+        STATE.with(|st| st.borrow_mut().remote_modal.scr_rc = img_rc);
         let direct_on = STATE.with(|st| st.borrow().remote_modal.direct_control);
         draw_screen_preview(
             mem_dc,
@@ -5582,12 +5639,27 @@ unsafe extern "system" fn remote_modal_proc(w: H, m: u32, a: usize, b: H) -> H {
         }
         WM_TIMER => {
             if a == 77 {
-                let (lh_opt, pc) = STATE.with(|st| {
-                    let s = st.borrow();
-                    (s.lan_hub.clone(), s.remote_modal.target_pc.clone())
+                let (lh_opt, pc, tick_keepalive) = STATE.with(|st| {
+                    let mut s = st.borrow_mut();
+                    let now_ms = std::time::SystemTime::now()
+                        .duration_since(std::time::UNIX_EPOCH)
+                        .map(|d| d.as_millis() as u64)
+                        .unwrap_or(0);
+                    let send_cmd = now_ms.saturating_sub(s.remote_modal.last_move_ms) >= 4000
+                        || s.remote_modal.last_move_ms == 0;
+                    if send_cmd {
+                        s.remote_modal.last_move_ms = now_ms;
+                    }
+                    (
+                        s.lan_hub.clone(),
+                        s.remote_modal.target_pc.clone(),
+                        send_cmd,
+                    )
                 });
-                if let Some(lh) = lh_opt {
-                    LanHub::enqueue_command(&lh, &pc, "SCREEN", "1");
+                if tick_keepalive {
+                    if let Some(lh) = lh_opt {
+                        LanHub::enqueue_command(&lh, &pc, "SCREEN", "HD");
+                    }
                 }
                 InvalidateRect(w, 0, 0);
             }
@@ -5627,10 +5699,10 @@ unsafe extern "system" fn remote_modal_proc(w: H, m: u32, a: usize, b: H) -> H {
                         InvalidateRect(btn, 0, 0);
                     }
                     KillTimer(w, 77);
-                    SetTimer(w, 77, if on { 450 } else { 2000 }, 0);
+                    SetTimer(w, 77, if on { 160 } else { 800 }, 0);
                     if on {
                         if let Some(ref lh) = lh_opt {
-                            LanHub::enqueue_command(lh, &pc, "SCREEN", "1");
+                            LanHub::enqueue_command(lh, &pc, "SCREEN", "HD");
                         }
                         SetFocus(w);
                     }
@@ -5641,7 +5713,7 @@ unsafe extern "system" fn remote_modal_proc(w: H, m: u32, a: usize, b: H) -> H {
                 }
                 ID_RM_SNAP => {
                     if let Some(lh) = lh_opt {
-                        LanHub::enqueue_command(&lh, &pc, "SCREEN", "1");
+                        LanHub::enqueue_command(&lh, &pc, "SCREEN", "HD");
                     }
                     InvalidateRect(w, 0, 0);
                 }
@@ -5691,7 +5763,7 @@ unsafe extern "system" fn remote_modal_proc(w: H, m: u32, a: usize, b: H) -> H {
                             .duration_since(std::time::UNIX_EPOCH)
                             .map(|d| d.as_millis() as u64)
                             .unwrap_or(0);
-                        if ms_now.saturating_sub(last_ms) >= 160 {
+                        if ms_now.saturating_sub(last_ms) >= 55 {
                             STATE.with(|st| st.borrow_mut().remote_modal.last_move_ms = ms_now);
                             Some("MM")
                         } else {
@@ -5757,9 +5829,18 @@ unsafe extern "system" fn remote_modal_proc(w: H, m: u32, a: usize, b: H) -> H {
                     s.remote_modal.target_pc.clone(),
                 )
             });
-            if on && (32..=0xFFFF).contains(&a) {
+            if on && (1..=0xFFFF).contains(&a) {
                 if let Some(lh) = lh_opt {
-                    LanHub::enqueue_command(&lh, &pc, "INPUT", &format!("KC:{a}:0"));
+                    if a < 32 {
+                        // Ctrl+A..Ctrl+Z -> kirim Ctrl + huruf
+                        let vk = (a as u16) + 64;
+                        LanHub::enqueue_command(&lh, &pc, "INPUT", "KD:17:0");
+                        LanHub::enqueue_command(&lh, &pc, "INPUT", &format!("KD:{vk}:0"));
+                        LanHub::enqueue_command(&lh, &pc, "INPUT", &format!("KU:{vk}:0"));
+                        LanHub::enqueue_command(&lh, &pc, "INPUT", "KU:17:0");
+                    } else {
+                        LanHub::enqueue_command(&lh, &pc, "INPUT", &format!("KC:{a}:0"));
+                    }
                 }
             }
             return 0;
@@ -5789,12 +5870,12 @@ fn open_remote_viewer_modal(owner: H, pc_name: &str) {
         (s.instance, s.font_medium, s.lan_hub.clone())
     });
     if let Some(lh) = lh_opt {
-        LanHub::enqueue_command(&lh, pc_name, "SCREEN", "1");
+        LanHub::enqueue_command(&lh, pc_name, "SCREEN", "HD");
     }
 
     unsafe {
-        let mw = scale(940);
-        let mh = scale(580);
+        let mw = scale(1080);
+        let mh = scale(650);
         let mx = (GetSystemMetrics(0) - mw) / 2;
         let my = (GetSystemMetrics(1) - mh) / 2;
         let cls = wide("InksLabRemoteModal");
@@ -5849,21 +5930,21 @@ fn open_remote_viewer_modal(owner: H, pc_name: &str) {
             scale(34),
         );
 
-        // Bottom control bar
+        // Bottom control bar (generous widths so ZERO button text is truncated!)
         let by = mh - scale(56);
         let bh = scale(36);
         let gap = scale(6);
         let mut bx = scale(18);
         for (bid, blbl, bw) in [
-            (ID_RM_DIRECT, "Kendali: AKTIF", scale(140)),
-            (ID_RM_RDP, "Remote (RDP)", scale(114)),
-            (ID_RM_SNAP, "Segarkan", scale(86)),
-            (ID_RM_SAVE_SHOT, "Simpan Bukti", scale(108)),
-            (ID_RM_MSG, "Pesan", scale(72)),
-            (ID_RM_LOCK, "Kunci", scale(70)),
-            (ID_RM_UNLOCK, "Buka Layar", scale(98)),
-            (ID_RM_RESTART, "Restart", scale(82)),
-            (ID_RM_SHUT, "Matikan", scale(82)),
+            (ID_RM_DIRECT, "Kendali: AKTIF", scale(152)),
+            (ID_RM_RDP, "Remote RDP", scale(126)),
+            (ID_RM_SNAP, "Segarkan", scale(106)),
+            (ID_RM_SAVE_SHOT, "Simpan Bukti", scale(126)),
+            (ID_RM_MSG, "Pesan", scale(86)),
+            (ID_RM_LOCK, "Kunci", scale(86)),
+            (ID_RM_UNLOCK, "Buka Layar", scale(114)),
+            (ID_RM_RESTART, "Restart", scale(96)),
+            (ID_RM_SHUT, "Matikan", scale(96)),
         ] {
             add_btn(bid, blbl, bx, by, bw, bh);
             bx += bw + gap;
@@ -5875,12 +5956,22 @@ fn open_remote_viewer_modal(owner: H, pc_name: &str) {
         ShowWindow(hw, 5);
         UpdateWindow(hw);
         SetForegroundWindow(hw);
-        SetTimer(hw, 77, 2500, 0);
+        SetFocus(hw);
+        SetTimer(hw, 77, 160, 0);
 
         let mut msg = [0u64; 8];
         while !STATE.with(|st| st.borrow().remote_modal.done) {
             if GetMessageW(msg.as_mut_ptr(), 0, 0, 0) <= 0 {
                 break;
+            }
+            let m_code = (msg[1] & 0xFFFF_FFFF) as u32;
+            let direct_on = STATE.with(|st| st.borrow().remote_modal.direct_control);
+            if direct_on && matches!(m_code, WM_KEYDOWN | 0x0101 | 0x0102) {
+                if m_code == WM_KEYDOWN {
+                    TranslateMessage(msg.as_ptr());
+                }
+                remote_modal_proc(hw, m_code, msg[2] as usize, msg[3] as isize);
+                continue;
             }
             if IsDialogMessageW(hw, msg.as_mut_ptr()) == 0 {
                 TranslateMessage(msg.as_ptr());
@@ -6504,6 +6595,7 @@ fn authenticate_admin_flow() -> Option<(AdminConfig, String, String, String)> {
                     portal_allowed_exts: String::new(),
                     portal_show_list: true,
                     portal_allow_resubmit: true,
+                    blocked_domains: String::new(),
                     lab_list: labs,
                     users: Vec::new(),
                 }
@@ -6530,6 +6622,7 @@ fn authenticate_admin_flow() -> Option<(AdminConfig, String, String, String)> {
                     portal_allowed_exts: String::new(),
                     portal_show_list: true,
                     portal_allow_resubmit: true,
+                    blocked_domains: String::new(),
                     lab_list: labs,
                     users: Vec::new(),
                 }
@@ -7806,6 +7899,186 @@ fn paint_dashboard(w: H) {
                 };
                 draw_area_chart(mem_dc, chart_rc, &activity_hist, total_pcs.max(4), f_micro);
 
+                // --- ROW 2 CENTER: ANALITIK PALING SERING DIBUKA / DIAKSES ---
+                draw_elevated_card(mem_dc, m.dash_top_card, card_r, t.surface);
+                SelectObject(mem_dc, f_h2);
+                SetTextColor(mem_dc, t.text);
+                let mut r_dt = Rect {
+                    left: m.dash_top_card.left + scale(18),
+                    top: m.dash_top_card.top + scale(12),
+                    right: m.dash_top_card.right - scale(110),
+                    bottom: m.dash_top_card.top + scale(34),
+                };
+                DrawTextW(
+                    mem_dc,
+                    wide("Sering dibuka").as_ptr(),
+                    -1,
+                    &mut r_dt,
+                    DT_LEFT | DT_VCENTER | DT_SINGLELINE | DT_END_ELLIPSIS,
+                );
+                let acts_snap = STATE
+                    .with(|st| st.borrow().lan_hub.clone())
+                    .map(|lh| LanHub::list_activities(&lh))
+                    .unwrap_or_default();
+                let mut freq_map: HashMap<String, (usize, bool, bool)> = HashMap::new();
+                for a in &acts_snap {
+                    let is_web = is_browser_app(&a.app);
+                    let key_name = if is_web {
+                        let tl = a.title.to_ascii_lowercase();
+                        if tl.contains("youtube") {
+                            "YouTube".to_string()
+                        } else if tl.contains("chatgpt") || tl.contains("openai") {
+                            "ChatGPT".to_string()
+                        } else if tl.contains("instagram") {
+                            "Instagram".to_string()
+                        } else if tl.contains("tiktok") {
+                            "TikTok".to_string()
+                        } else if tl.contains("facebook") {
+                            "Facebook".to_string()
+                        } else if tl.contains("whatsapp") {
+                            "WhatsApp Web".to_string()
+                        } else if tl.contains("classroom") {
+                            "Google Classroom".to_string()
+                        } else if tl.contains("google") {
+                            "Google Search / Docs".to_string()
+                        } else if tl.contains("github") {
+                            "GitHub".to_string()
+                        } else if tl.contains("canva") {
+                            "Canva".to_string()
+                        } else if tl.contains("roblox") || tl.contains("poki") {
+                            "Game Browser".to_string()
+                        } else {
+                            let clean_t = a
+                                .title
+                                .split(" - ")
+                                .next()
+                                .unwrap_or(&a.title)
+                                .trim();
+                            if clean_t.is_empty() {
+                                a.app.clone()
+                            } else {
+                                clean_t.chars().take(24).collect()
+                            }
+                        }
+                    } else {
+                        a.app.trim_end_matches(".exe").to_string()
+                    };
+                    let entry = freq_map.entry(key_name).or_insert((0, is_web, a.flagged));
+                    entry.0 += 1;
+                    entry.2 |= a.flagged;
+                }
+                let mut top_items: Vec<(String, usize, bool, bool)> = freq_map
+                    .into_iter()
+                    .map(|(k, (c, w, f))| (k, c, w, f))
+                    .collect();
+                top_items.sort_by(|a, b| b.1.cmp(&a.1).then_with(|| a.0.cmp(&b.0)));
+                let total_hits: usize = top_items.iter().map(|x| x.1).sum();
+                if top_items.is_empty() {
+                    SelectObject(mem_dc, f_reg);
+                    SetTextColor(mem_dc, t.muted);
+                    let mut re_top = Rect {
+                        left: m.dash_top_card.left + scale(18),
+                        top: m.dash_top_card.top + scale(48),
+                        right: m.dash_top_card.right - scale(18),
+                        bottom: m.dash_top_card.bottom - scale(14),
+                    };
+                    DrawTextW(
+                        mem_dc,
+                        wide("Belum ada riwayat akses aplikasi atau website dari PC siswa.\nAktivitas akan terangkum otomatis di sini.").as_ptr(),
+                        -1,
+                        &mut re_top,
+                        DT_LEFT | DT_WORDBREAK,
+                    );
+                } else {
+                    let max_hits = top_items[0].1.max(1);
+                    let mut ty = m.dash_top_card.top + scale(42);
+                    let row_step = ((m.dash_top_card.bottom - ty - scale(10)) / 5).clamp(scale(28), scale(38));
+                    let bar_full = (m.dash_top_card.right - m.dash_top_card.left - scale(36)).max(scale(80));
+                    for (idx_t, (name, cnt, is_web, flagged)) in top_items.iter().take(5).enumerate() {
+                        if ty + row_step > m.dash_top_card.bottom - scale(6) {
+                            break;
+                        }
+                        let pct = (*cnt * 100) / total_hits.max(1);
+                        let tag = if *is_web { "Web" } else { "App" };
+                        let (t_bg, t_fg) = if *flagged {
+                            (t.red_bg, t.red)
+                        } else if *is_web {
+                            (t.orange_bg, t.orange)
+                        } else {
+                            (t.green_bg, t.green)
+                        };
+                        let tag_rc = Rect {
+                            left: m.dash_top_card.left + scale(18),
+                            top: ty + scale(2),
+                            right: m.dash_top_card.left + scale(54),
+                            bottom: ty + scale(18),
+                        };
+                        draw_rounded_box(mem_dc, tag_rc, scale(4), t_bg, None);
+                        SelectObject(mem_dc, f_micro);
+                        SetTextColor(mem_dc, t_fg);
+                        let mut trc = tag_rc;
+                        DrawTextW(
+                            mem_dc,
+                            wide(tag).as_ptr(),
+                            -1,
+                            &mut trc,
+                            DT_CENTER | DT_VCENTER | DT_SINGLELINE,
+                        );
+                        SelectObject(mem_dc, f_med);
+                        SetTextColor(mem_dc, t.text);
+                        let mut rn = Rect {
+                            left: tag_rc.right + scale(8),
+                            top: ty,
+                            right: m.dash_top_card.right - scale(82),
+                            bottom: ty + scale(20),
+                        };
+                        DrawTextW(
+                            mem_dc,
+                            wide(&format!("{}. {}", idx_t + 1, name)).as_ptr(),
+                            -1,
+                            &mut rn,
+                            DT_LEFT | DT_VCENTER | DT_SINGLELINE | DT_END_ELLIPSIS,
+                        );
+                        SelectObject(mem_dc, f_micro);
+                        SetTextColor(mem_dc, t.muted);
+                        let mut rc_cnt = Rect {
+                            left: m.dash_top_card.right - scale(80),
+                            top: ty,
+                            right: m.dash_top_card.right - scale(18),
+                            bottom: ty + scale(20),
+                        };
+                        DrawTextW(
+                            mem_dc,
+                            wide(&format!("{cnt}x ({pct}%)")).as_ptr(),
+                            -1,
+                            &mut rc_cnt,
+                            DT_RIGHT | DT_VCENTER | DT_SINGLELINE,
+                        );
+                        let track_rc = Rect {
+                            left: m.dash_top_card.left + scale(18),
+                            top: ty + scale(22),
+                            right: m.dash_top_card.left + scale(18) + bar_full,
+                            bottom: ty + scale(27),
+                        };
+                        draw_rounded_box(mem_dc, track_rc, scale(2), t.pale, None);
+                        let fill_w = ((bar_full as i64 * (*cnt as i64)) / max_hits as i64).clamp(scale(6) as i64, bar_full as i64) as i32;
+                        let fill_col = if *flagged { t.red } else if *is_web { t.orange } else { t.blue };
+                        draw_rounded_box(
+                            mem_dc,
+                            Rect {
+                                left: track_rc.left,
+                                top: track_rc.top,
+                                right: track_rc.left + fill_w,
+                                bottom: track_rc.bottom,
+                            },
+                            scale(2),
+                            fill_col,
+                            None,
+                        );
+                        ty += row_step;
+                    }
+                }
+
                 // --- ROW 2 RIGHT: KESEHATAN PERANGKAT (DONUT + 3-COL LEGEND) ---
                 draw_elevated_card(mem_dc, m.dash_health_card, card_r, t.surface);
                 SelectObject(mem_dc, f_h2);
@@ -8670,6 +8943,147 @@ fn paint_dashboard(w: H) {
                         );
                     }
 
+                    // Bottom Card: Jika sub-tab Kirim Materi -> tampilkan daftar file _Materi; jika sub-tab Portal Tugas -> tampilkan pengumpulan tugas
+                    if portal_subtab == 1 {
+                        let mat_dir = PathBuf::from(&_dir).join("_Materi");
+                        let mut mat_files: Vec<(String, u64)> = Vec::new();
+                        if let Ok(rd) = fs::read_dir(&mat_dir) {
+                            for ent in rd.flatten() {
+                                if let Ok(meta) = ent.metadata() {
+                                    if meta.is_file() {
+                                        let nm = ent.file_name().to_string_lossy().into_owned();
+                                        if !nm.starts_with('.') {
+                                            mat_files.push((nm, meta.len()));
+                                        }
+                                    }
+                                }
+                            }
+                        }
+                        mat_files.sort_by_key(|a| a.0.to_ascii_lowercase());
+                        SelectObject(mem_dc, f_h2);
+                        SetTextColor(mem_dc, t.text);
+                        let mut r_lh = Rect {
+                            left: m.portal_list_card.left + scale(18),
+                            top: m.portal_list_card.top + scale(14),
+                            right: m.portal_list_card.right - scale(18),
+                            bottom: m.portal_list_card.top + scale(38),
+                        };
+                        DrawTextW(
+                            mem_dc,
+                            wide(&format!(
+                                "Materi & File yang Dibagikan di Portal ({} File)",
+                                mat_files.len()
+                            ))
+                            .as_ptr(),
+                            -1,
+                            &mut r_lh,
+                            DT_LEFT | DT_VCENTER | DT_SINGLELINE,
+                        );
+                        let hdr_rc = Rect {
+                            left: m.portal_list_card.left + scale(18),
+                            top: m.portal_list_card.top + scale(46),
+                            right: m.portal_list_card.right - scale(18),
+                            bottom: m.portal_list_card.top + scale(78),
+                        };
+                        draw_rounded_box(mem_dc, hdr_rc, scale(8), t.surface_alt, None);
+                        let lw = hdr_rc.right - hdr_rc.left;
+                        let mcols = [
+                            ("NO", 0, lw * 7 / 100),
+                            ("NAMA FILE MATERI", lw * 7 / 100, lw * 46 / 100),
+                            ("UKURAN", lw * 53 / 100, lw * 15 / 100),
+                            ("TAUTAN UNDUH PORTAL", lw * 68 / 100, lw * 32 / 100),
+                        ];
+                        SelectObject(mem_dc, f_micro);
+                        SetTextColor(mem_dc, t.muted);
+                        for (ct, cx, cw_c) in mcols {
+                            let mut cr = Rect {
+                                left: hdr_rc.left + cx + scale(8),
+                                top: hdr_rc.top,
+                                right: hdr_rc.left + cx + cw_c - scale(8),
+                                bottom: hdr_rc.bottom,
+                            };
+                            DrawTextW(
+                                mem_dc,
+                                wide(ct).as_ptr(),
+                                -1,
+                                &mut cr,
+                                DT_LEFT | DT_VCENTER | DT_SINGLELINE,
+                            );
+                        }
+                        if mat_files.is_empty() {
+                            SelectObject(mem_dc, f_reg);
+                            SetTextColor(mem_dc, t.muted);
+                            let mut re = Rect {
+                                left: hdr_rc.left,
+                                top: hdr_rc.bottom + scale(28),
+                                right: hdr_rc.right,
+                                bottom: m.portal_list_card.bottom - scale(20),
+                            };
+                            DrawTextW(
+                                mem_dc,
+                                wide("Belum ada file materi. Klik tombol 'Kirim File' di atas untuk memilih file yang ingin dibagikan ke siswa.").as_ptr(),
+                                -1,
+                                &mut re,
+                                DT_CENTER | DT_VCENTER | DT_SINGLELINE | DT_END_ELLIPSIS,
+                            );
+                        } else {
+                            let row_h = scale(34);
+                            let mut ry = hdr_rc.bottom + scale(6);
+                            for (idx, (fname, fsz)) in mat_files.iter().enumerate() {
+                                if ry + row_h > m.portal_list_card.bottom - scale(14) {
+                                    break;
+                                }
+                                if idx % 2 == 1 {
+                                    draw_rounded_box(
+                                        mem_dc,
+                                        Rect {
+                                            left: hdr_rc.left,
+                                            top: ry,
+                                            right: hdr_rc.right,
+                                            bottom: ry + row_h,
+                                        },
+                                        scale(8),
+                                        t.surface_alt,
+                                        None,
+                                    );
+                                }
+                                let sz_str = if *fsz >= 1024 * 1024 {
+                                    format!("{:.2} MB", *fsz as f64 / (1024.0 * 1024.0))
+                                } else {
+                                    format!("{} KB", (*fsz / 1024).max(1))
+                                };
+                                let url_str = format!("http://{ip}:{port}/materials/{fname}");
+                                let vals = [
+                                    (idx + 1).to_string(),
+                                    fname.clone(),
+                                    sz_str,
+                                    url_str,
+                                ];
+                                for (ci, val) in vals.iter().enumerate() {
+                                    let (_, cx, cw_c) = mcols[ci];
+                                    SelectObject(mem_dc, if ci == 1 { f_med } else { f_reg });
+                                    SetTextColor(
+                                        mem_dc,
+                                        if ci == 3 { t.blue } else if ci == 2 { t.muted } else { t.text },
+                                    );
+                                    let mut vr = Rect {
+                                        left: hdr_rc.left + cx + scale(8),
+                                        top: ry,
+                                        right: hdr_rc.left + cx + cw_c - scale(8),
+                                        bottom: ry + row_h,
+                                    };
+                                    DrawTextW(
+                                        mem_dc,
+                                        wide(val).as_ptr(),
+                                        -1,
+                                        &mut vr,
+                                        DT_LEFT | DT_VCENTER | DT_SINGLELINE | DT_END_ELLIPSIS,
+                                    );
+                                }
+                                ry += row_h + scale(2);
+                            }
+                        }
+                    } else {
                     // Bottom Card: Daftar Pengumpulan Tugas Masuk
                     SelectObject(mem_dc, f_h2);
                     SetTextColor(mem_dc, t.text);
@@ -8814,6 +9228,7 @@ fn paint_dashboard(w: H) {
                             }
                             ry += row_h + scale(2);
                         }
+                    }
                     }
                 }
             }
@@ -9094,13 +9509,13 @@ fn paint_dashboard(w: H) {
                 let mut r_hh = Rect {
                     left: m.toolbar_card.left + scale(18),
                     top: m.toolbar_card.top,
-                    right: m.toolbar_card.right - scale(410),
+                    right: m.toolbar_card.right - scale(650),
                     bottom: m.toolbar_card.bottom,
                 };
                 DrawTextW(
                     mem_dc,
                     wide(&format!(
-                        "Log Aplikasi & Tab Browser Klien ({act_count} catatan)"
+                        "Riwayat per Lab ({act_count} catatan)"
                     ))
                     .as_ptr(),
                     -1,
@@ -12499,7 +12914,7 @@ fn pick_file_to_send(owner: H) -> Option<PathBuf> {
         n_max_file_title: 0,
         lpstr_initial_dir: std::ptr::null(),
         lpstr_title: title.as_ptr(),
-        flags: 0x0000_1000 | 0x0000_0800 | 0x0000_0008, // OFN_FILEMUSTEXIST | OFN_PATHMUSTEXIST | OFN_NOCHANGEDIR
+        flags: 0x0008_0000 | 0x0000_1000 | 0x0000_0800 | 0x0000_0008, // OFN_EXPLORER | OFN_FILEMUSTEXIST | OFN_PATHMUSTEXIST | OFN_NOCHANGEDIR
         n_file_offset: 0,
         n_file_extension: 0,
         lpstr_def_ext: std::ptr::null(),
@@ -12565,20 +12980,26 @@ fn send_file_to_clients_flow(w: H) {
         safe_name = "materi.bin".to_string();
     }
 
-    let (lh_opt, portal_dir, online_pcs) = STATE.with(|st| {
+    let (lh_opt, portal_dir, online_pcs, ph_opt) = STATE.with(|st| {
         let s = st.borrow();
-        let pdir = if s.admin_cfg.portal_dir.trim().is_empty() {
-            PortalConfig::default().storage_dir
-        } else {
-            PathBuf::from(s.admin_cfg.portal_dir.trim())
-        };
+        let pdir = s
+            .portal_hub
+            .as_ref()
+            .and_then(|ph| ph.lock().ok().map(|g| g.config.storage_dir.clone()))
+            .unwrap_or_else(|| {
+                if s.admin_cfg.portal_dir.trim().is_empty() {
+                    PortalConfig::default().storage_dir
+                } else {
+                    PathBuf::from(s.admin_cfg.portal_dir.trim())
+                }
+            });
         let pcs = s
             .rows
             .iter()
             .filter(|r| r.is_online)
             .map(|r| r.pc.clone())
             .collect::<Vec<_>>();
-        (s.lan_hub.clone(), pdir, pcs)
+        (s.lan_hub.clone(), pdir, pcs, s.portal_hub.clone())
     });
 
     let materi_dir = portal_dir.join("_Materi");
@@ -12602,6 +13023,11 @@ fn send_file_to_clients_flow(w: H) {
         }
     }
 
+    let (ip, port) = ph_opt
+        .as_ref()
+        .and_then(|ph| ph.lock().ok().map(|g| (g.local_ip.clone(), g.active_port)))
+        .unwrap_or_else(|| ("127.0.0.1".to_string(), 8080));
+
     let file_id = lh_opt
         .as_ref()
         .map(|lh| LanHub::register_shared_file(lh, safe_name.clone(), dest_path.clone()));
@@ -12610,9 +13036,25 @@ fn send_file_to_clients_flow(w: H) {
     let size_kb = meta.len().div_ceil(1024);
     let prompt = format!(
         "File: {safe_name} ({size_kb} KB)\n\n\
-         File otomatis tersedia di Portal Web (:8080) bagian 'Materi & File dari Guru'.\n\
-         Pilih tujuan pengiriman langsung ke Desktop\\Materi-InksLab pada PC siswa:"
+         File sudah dipublikasikan di Portal Web (http://{ip}:{port}) tab 'Materi dari Guru'.\n\
+         Pilih aksi pengiriman ke PC siswa (Desktop\\Materi-InksLab):"
     );
+    if online_pcs.is_empty() {
+        record_audit_log(&format!("Mempublikasikan materi '{safe_name}' ke Portal Web"));
+        unsafe { InvalidateRect(w, 0, 0); }
+        dialog(
+            w,
+            &format!(
+                "File '{safe_name}' berhasil dipublikasikan ke Portal Web!\n\n\
+                 • Alamat Portal: http://{ip}:{port} (tab 'Materi dari Guru')\n\
+                 • Lokasi Server: {}\n\n\
+                 (Saat ini belum ada PC siswa yang Online untuk pengiriman langsung ke Desktop.)",
+                dest_path.display()
+            ),
+            0x40,
+        );
+        return;
+    }
     let btn2_lbl = if let Some(ref sel) = sel_online {
         format!("Hanya {}", sel.pc)
     } else {
@@ -12627,6 +13069,7 @@ fn send_file_to_clients_flow(w: H) {
         &btn2_lbl,
         "Portal Saja",
     );
+    unsafe { InvalidateRect(w, 0, 0); }
     match choice {
         1 => {
             if let (Some(lh), Some(fid)) = (lh_opt.as_ref(), file_id.as_deref()) {
@@ -12876,6 +13319,61 @@ unsafe extern "system" fn hist_canvas_proc(w: H, msg: u32, wp: usize, lp: H) -> 
                 _ => {}
             }
 
+            // Kategori Lab: tentukan lab tiap aktivitas (dari data PC terbaru, fallback ke lab saat dicatat)
+            let (lab_filter, pc_lab_map, cfg_labs): (String, HashMap<String, String>, Vec<String>) =
+                STATE.with(|st| {
+                    let s = st.borrow();
+                    let mut m = HashMap::new();
+                    for r in &s.rows {
+                        if !r.lab.trim().is_empty() {
+                            m.insert(r.pc.to_ascii_uppercase(), r.lab.clone());
+                        }
+                    }
+                    (s.hist_lab_filter.clone(), m, s.labs.clone())
+                });
+            for a in items.iter_mut() {
+                if let Some(l) = pc_lab_map.get(&a.pc.to_ascii_uppercase()) {
+                    a.lab = l.clone();
+                } else if a.lab.trim().is_empty() {
+                    a.lab = "Umum".to_string();
+                }
+            }
+            if !lab_filter.is_empty() {
+                items.retain(|a| a.lab.eq_ignore_ascii_case(&lab_filter));
+            }
+            // Urutkan per kategori lab (mengikuti urutan daftar lab), terbaru di atas dalam tiap lab
+            let lab_rank = |l: &str| -> usize {
+                cfg_labs
+                    .iter()
+                    .position(|x| x.eq_ignore_ascii_case(l))
+                    .unwrap_or(usize::MAX)
+            };
+            items.sort_by(|a, b| {
+                lab_rank(&a.lab)
+                    .cmp(&lab_rank(&b.lab))
+                    .then_with(|| a.lab.to_ascii_lowercase().cmp(&b.lab.to_ascii_lowercase()))
+                    .then_with(|| b.timestamp.cmp(&a.timestamp))
+            });
+            // Susun baris: header kategori lab + item
+            let mut entries: Vec<(Option<(String, usize, usize)>, Option<ClientActivity>)> = Vec::new();
+            let mut idx_i = 0;
+            while idx_i < items.len() {
+                let lab_n = items[idx_i].lab.clone();
+                let mut j = idx_i;
+                let mut flagged_n = 0;
+                while j < items.len() && items[j].lab.eq_ignore_ascii_case(&lab_n) {
+                    if items[j].flagged {
+                        flagged_n += 1;
+                    }
+                    j += 1;
+                }
+                entries.push((Some((lab_n, j - idx_i, flagged_n)), None));
+                for it in &items[idx_i..j] {
+                    entries.push((None, Some(it.clone())));
+                }
+                idx_i = j;
+            }
+
             let hdr_h = scale(34);
             let hdr_rc = Rect {
                 left: scale(10),
@@ -12914,7 +13412,7 @@ unsafe extern "system" fn hist_canvas_proc(w: H, msg: u32, wp: usize, lp: H) -> 
             let row_h = scale(38);
             let list_top = hdr_rc.bottom + scale(6);
             let vis_rows = ((ch - list_top - scale(8)) / row_h).max(1) as usize;
-            let max_scroll = items.len().saturating_sub(vis_rows);
+            let max_scroll = entries.len().saturating_sub(vis_rows);
             let scroll = scroll_req.min(max_scroll);
             if scroll != scroll_req {
                 STATE.with(|st| st.borrow_mut().hist_scroll = scroll);
@@ -12943,13 +13441,48 @@ unsafe extern "system" fn hist_canvas_proc(w: H, msg: u32, wp: usize, lp: H) -> 
                     DT_LEFT | 0x0010,
                 );
             } else {
-                for (vi, act) in items.iter().skip(scroll).take(vis_rows).enumerate() {
+                for (vi, entry) in entries.iter().skip(scroll).take(vis_rows).enumerate() {
                     let y = list_top + vi as i32 * row_h;
                     let rrc = Rect {
                         left: hdr_rc.left,
                         top: y,
                         right: hdr_rc.right,
                         bottom: y + row_h - scale(4),
+                    };
+                    if let Some((ref lab_n, cnt, flg)) = entry.0 {
+                        // Header kategori lab
+                        draw_rounded_box(mem_dc, rrc, scale(8), t.pale, None);
+                        let tile = Rect {
+                            left: rrc.left + scale(10),
+                            top: rrc.top + scale(8),
+                            right: rrc.left + scale(14),
+                            bottom: rrc.bottom - scale(8),
+                        };
+                        draw_rounded_box(mem_dc, tile, scale(2), t.blue, None);
+                        SelectObject(mem_dc, f_med);
+                        SetTextColor(mem_dc, t.text);
+                        let mut hr = Rect {
+                            left: rrc.left + scale(24),
+                            top: rrc.top,
+                            right: rrc.right - scale(12),
+                            bottom: rrc.bottom,
+                        };
+                        let hdr_txt = if flg > 0 {
+                            format!("{lab_n}   ·   {cnt} aktivitas   ·   {flg} peringatan")
+                        } else {
+                            format!("{lab_n}   ·   {cnt} aktivitas")
+                        };
+                        DrawTextW(
+                            mem_dc,
+                            wide(&hdr_txt).as_ptr(),
+                            -1,
+                            &mut hr,
+                            DT_LEFT | DT_VCENTER | DT_SINGLELINE | DT_END_ELLIPSIS,
+                        );
+                        continue;
+                    }
+                    let Some(ref act) = entry.1 else {
+                        continue;
                     };
                     if vi % 2 == 1 {
                         draw_rounded_box(mem_dc, rrc, scale(8), t.surface_alt, None);
@@ -13079,14 +13612,15 @@ fn export_activities_csv(w: H) {
         .unwrap_or_else(|| local("InksLab"));
     let _ = fs::create_dir_all(&out_dir);
     let out_file = out_dir.join(format!("InksLab-Riwayat-Klien-{}.csv", now()));
-    let mut csv = String::from("Waktu_WIB,Komputer,Aplikasi,Judul_Jendela_Atau_Tab,Status\r\n");
+    let mut csv = String::from("Waktu_WIB,Lab,Komputer,Aplikasi,Judul_Jendela_Atau_Tab,Status\r\n");
     for a in items.iter().rev() {
         let waktu = format_timestamp_utc_offset(a.timestamp, 7 * 3600);
         let esc = |s: &str| format!("\"{}\"", s.replace('"', "\"\""));
         let st_lbl = if a.flagged { "Peringatan" } else { "Normal" };
         csv.push_str(&format!(
-            "{},{},{},{},{}\r\n",
+            "{},{},{},{},{},{}\r\n",
             esc(&waktu),
+            esc(&a.lab),
             esc(&a.pc),
             esc(&a.app),
             esc(&a.title),
@@ -14041,512 +14575,31 @@ unsafe extern "system" fn sidebar_canvas_proc(w: H, msg: u32, wp: usize, lp: H) 
                             DrawTextW(
                                 mem_dc,
                                 wide(label).as_ptr(),
-                                -1,
-                                &mut tr,
-                                DT_LEFT | DT_VCENTER | DT_SINGLELINE | DT_END_ELLIPSIS,
-                            );
-                            // Chevron kanan (>) saat tertutup, bawah (v) saat terbuka
-                            let cx = item_rc.right - scale(14);
-                            let cy = icy;
-                            let pen = CreatePen(0, scale(2).max(1), t.muted);
-                            let op = SelectObject(mem_dc, pen);
-                            if is_open {
-                                MoveToEx(mem_dc, cx - scale(4), cy - scale(2), 0);
-                                LineTo(mem_dc, cx, cy + scale(2));
-                                LineTo(mem_dc, cx + scale(4), cy - scale(2));
-                            } else {
-                                MoveToEx(mem_dc, cx - scale(2), cy - scale(4), 0);
-                                LineTo(mem_dc, cx + scale(2), cy);
-                                LineTo(mem_dc, cx - scale(2), cy + scale(4));
-                            }
-                            SelectObject(mem_dc, op);
-                            DeleteObject(pen);
-                        }
-                        SbRow::SubItem {
-                            label,
-                            icon,
-                            page_match,
-                            hist_mode: req_hm,
-                            ..
-                        } => {
-                            let active = active_page == page_match
-                                && req_hm.map(|hm| hm == cur_hist_mode).unwrap_or(true);
-                            let item_rc = Rect {
-                                left: pad_x + scale(14),
-                                top: y + scale(1),
-                                right: cw - pad_x,
-                                bottom: y + rh - scale(1),
-                            };
-                            if active {
-                                draw_rounded_box(mem_dc, item_rc, scale(8), t.pale, None);
-                            } else if is_hov {
-                                draw_rounded_box(mem_dc, item_rc, scale(8), t.surface_alt, None);
-                            }
-                            let icx = item_rc.left + scale(16);
-                            let icy = (item_rc.top + item_rc.bottom) / 2;
-                            draw_ui_icon(
-                                mem_dc,
-                                icon,
-                                icx,
-                                icy,
-                                if active { t.blue } else { t.muted },
-                            );
-                            SelectObject(mem_dc, if active { f_med } else { f_reg });
-                            SetTextColor(mem_dc, if active { t.blue } else { t.muted });
-                            let mut tr = Rect {
-                                left: item_rc.left + scale(34),
-                                top: item_rc.top,
-                                right: item_rc.right - scale(8),
-                                bottom: item_rc.bottom,
-                            };
-                            DrawTextW(
-                                mem_dc,
-                                wide(label).as_ptr(),
-                                -1,
-                                &mut tr,
-                                DT_LEFT | DT_VCENTER | DT_SINGLELINE | DT_END_ELLIPSIS,
-                            );
-                        }
+                let next = if cur.is_empty() {
+                    labs.first().cloned().unwrap_or_default()
+                } else {
+                    match labs.iter().position(|l| l.eq_ignore_ascii_case(&cur)) {
+                        Some(i) if i + 1 < labs.len() => labs[i + 1].clone(),
+                        _ => String::new(),
                     }
-                }
-                y += rh;
-            }
-
-            BitBlt(hdc, 0, 0, cw, ch, mem_dc, 0, 0, SRCCOPY);
-            SelectObject(mem_dc, old_bmp);
-            DeleteObject(mem_bmp);
-            DeleteDC(mem_dc);
-            EndPaint(w, &ps);
-            0
-        }
-        _ => DefWindowProcW(w, msg, wp, lp),
-    }
-}
-
-fn toggle_fullscreen(w: H) {
-    let entering = STATE.with(|st| {
-        let mut s = st.borrow_mut();
-        s.is_fullscreen = !s.is_fullscreen;
-        s.is_fullscreen
-    });
-    unsafe {
-        if entering {
-            let mut cur_rc = Rect::default();
-            GetWindowRect(w, &mut cur_rc);
-            let cur_style = GetWindowLongW(w, -16); // GWL_STYLE
-            STATE.with(|st| {
-                let mut s = st.borrow_mut();
-                s.saved_rect = cur_rc;
-                s.saved_style = cur_style;
-            });
-            let new_style = (cur_style & !(0x00C0_0000 | 0x0004_0000)) | (0x8000_0000u32 as i32); // remove WS_CAPTION|WS_THICKFRAME, add WS_POPUP
-            SetWindowLongW(w, -16, new_style);
-            let sw = GetSystemMetrics(0);
-            let sh = GetSystemMetrics(1);
-            SetWindowPos(w, 0, 0, 0, sw, sh, 0x0020 | 0x0040); // SWP_FRAMECHANGED | SWP_SHOWWINDOW
-        } else {
-            let (rc, st_old) = STATE.with(|st| {
-                let s = st.borrow();
-                (s.saved_rect, s.saved_style)
-            });
-            let restore_style = if st_old != 0 {
-                st_old
-            } else {
-                (WS_OVERLAPPEDWINDOW | WS_CLIPCHILDREN | WS_VISIBLE) as i32
-            };
-            SetWindowLongW(w, -16, restore_style);
-            SetWindowPos(
-                w,
-                0,
-                rc.left,
-                rc.top,
-                (rc.right - rc.left).max(960),
-                (rc.bottom - rc.top).max(640),
-                0x0020 | 0x0040,
-            );
-        }
-    }
-    layout(w);
-}
-
-fn show_mobile_pwa_dialog(w: H) {
-    let (ip, port, domain) = STATE.with(|st| {
-        let s = st.borrow();
-        if let Some(ref ph) = s.portal_hub {
-            if let Ok(g) = ph.lock() {
-                return (g.local_ip.clone(), g.active_port, g.config.domain.clone());
-            }
-        }
-        (
-            "127.0.0.1".to_string(),
-            s.admin_cfg.portal_port.max(8080),
-            s.admin_cfg.portal_domain.clone(),
-        )
-    });
-    let url = format!("http://{ip}:{port}/admin");
-    let dom_url = format!("http://{domain}:{port}/admin");
-    let msg = format!(
-        "Buka tautan berikut di browser HP (Chrome/Safari) yang terhubung ke Wi-Fi/LAN sekolah:\n\
-         • {url}\n\
-         • {dom_url}\n\n\
-         Login menggunakan Password Admin yang sama dengan aplikasi ini.\n\
-         Bisa di-Install ke Layar Utama HP (PWA) dan otomatis sinkron real-time 2 detik."
-    );
-    match dialog_actions(
-        w,
-        "Mobile Admin (HP / PWA)",
-        &msg,
-        0,
-        "Salin Link HP",
-        "Buka di Browser",
-        "Tutup",
-    ) {
-        1 => {
-            let _ = copy_to_clipboard(w, &url);
-            record_audit_log("Menyalin tautan Mobile Admin PWA");
-            dialog(w, &format!("Tautan Mobile Admin disalin:\n{url}"), 0x40);
-        }
-        2 => unsafe {
-            ShellExecuteW(w, wide("open").as_ptr(), wide(&url).as_ptr(), 0, 0, 1);
-        },
-        _ => {}
-    }
-}
-
-fn show_quick_guide_dialog(w: H) {
-    let msg = "\
-Alur Penggunaan InksLab (4 Langkah Mudah):
-
-1. PASANG KLIEN:
-   Klik 'Pasang Klien' di Dashboard → buka linknya di browser PC siswa (atau tempel perintah Win+R). PC otomatis muncul Online dalam 2 detik.
-
-2. PANTAU & KENDALI LAYAR:
-   Klik 'Pantau Layar' untuk melihat layar semua siswa. Klik kartu PC untuk memperbesar, kirim pesan, kunci/buka layar, atau kendali penuh (RDP).
-
-3. KIRIM MATERI & KUMPUL TUGAS:
-   Klik 'Kirim File' untuk mengirim file langsung ke Desktop siswa sekaligus Portal Web (:8080). Siswa mengumpulkan tugas lewat Portal Web dan file teman tetap 100% privat.
-
-4. KONTROL DARI HP (MOBILE ADMIN):
-   Buka menu Sistem → Mobile Admin (PWA) untuk memantau & mengunci PC langsung dari HP.";
-    let _ = dialog_actions(w, "Panduan Cepat InksLab", msg, 0, "Mengerti", "", "");
-}
-
-fn command(w: H, id: i32, notify_code: usize) {
-    if STATE.with(|st| st.borrow().suppress_events) {
-        return;
-    }
-    if notify_code == 0 && is_pill_button_id(id) {
-        STATE.with(|st| {
-            let mut s = st.borrow_mut();
-            s.btn_click_id = id;
-            s.btn_click_anim = 1.0;
-            if matches!(
-                id,
-                ID_NAV_DASH
-                    | ID_NAV_DEVICES
-                    | ID_NAV_CONTROL
-                    | ID_NAV_PORTAL
-                    | ID_NAV_SYSTEM
-                    | ID_NAV_HISTORY
-                    | ID_CAT_LAB
-                    | ID_CAT_AKTIV
-                    | ID_CAT_SISTEM
-                    | ID_LAB_VIEW_GRID
-                    | ID_LAB_VIEW_TABLE
-                    | ID_LAB_VIEW_MAP
-                    | ID_PORTAL_SUB_TUGAS
-                    | ID_PORTAL_SUB_MATERI
-                    | ID_SET_SUB_INSTALL
-                    | ID_SET_SUB_BLOCK
-                    | ID_SET_SUB_SCHED
-                    | ID_SET_SUB_SYS
-            ) {
-                s.page_anim = 0.0;
-            }
-        });
-        trigger_anim(w);
-    }
-
-    if id == 1 && notify_code == 0 {
-        let focus = unsafe { GetFocus() };
-        if focus == unsafe { GetDlgItem(w, ID_FOLDER_EDIT) }
-            || focus == unsafe { GetDlgItem(w, ID_SEARCH_EDIT) }
-        {
-            let folder = get_text(w, ID_FOLDER_EDIT);
-            STATE.with(|st| {
-                let mut s = st.borrow_mut();
-                s.admin_cfg.shared_folder = folder;
-                let _ = s.admin_cfg.save();
-            });
-            refresh(w, true);
-        }
-        return;
-    }
-
-    match id {
-        ID_NAV_DASH | ID_NAV_DEVICES | ID_NAV_CONTROL | ID_NAV_PORTAL | ID_NAV_SYSTEM => {
-            let next_page = match id {
-                ID_NAV_DASH => 0,
-                ID_NAV_DEVICES | ID_NAV_CONTROL => 1,
-                ID_NAV_PORTAL => 3,
-                _ => 4,
-            };
-            STATE.with(|st| st.borrow_mut().active_page = next_page);
-            if next_page == 3 {
-                let (dom_port, cls, dir) = STATE.with(|st| {
-                    let c = &st.borrow().admin_cfg;
-                    (
-                        format!("{}:{}", c.portal_domain, c.portal_port),
-                        c.portal_classes.clone(),
-                        c.portal_dir.clone(),
-                    )
+                };
+                STATE.with(|st| {
+                    let mut s = st.borrow_mut();
+                    s.hist_lab_filter = next.clone();
+                    s.hist_scroll = 0;
                 });
-                set_text(w, ID_INL_PORTAL_DOM, &dom_port);
-                set_text(w, ID_INL_PORTAL_CLS, &cls);
-                set_text(w, ID_INL_PORTAL_DIR, &dir);
-            } else if next_page == 4 {
-                let doms = STATE.with(|st| st.borrow().blocked_domains.clone());
-                set_text(w, ID_INL_BLOCK_EDIT, &doms);
-            } else if next_page == 1 {
-                let (lh_opt, pcs) = STATE.with(|st| {
-                    let s = st.borrow();
-                    (
-                        s.lan_hub.clone(),
-                        s.rows
-                            .iter()
-                            .filter(|r| r.is_online)
-                            .map(|r| r.pc.clone())
-                            .collect::<Vec<_>>(),
-                    )
-                });
-                if let Some(lh) = lh_opt {
-                    for pc in &pcs {
-                        LanHub::enqueue_command(&lh, pc, "SCREEN", "1");
-                    }
-                }
-            }
-            layout(w);
-            unsafe {
-                for nav_id in [
-                    ID_NAV_DASH,
-                    ID_NAV_PORTAL,
-                    ID_CAT_LAB,
-                    ID_CAT_AKTIV,
-                    ID_CAT_SISTEM,
-                ] {
-                    let c = GetDlgItem(w, nav_id);
-                    if c != 0 {
-                        InvalidateRect(c, 0, 0);
-                    }
-                }
-            }
-        }
-        ID_NAV_MONITOR => {
-            STATE.with(|st| {
-                let mut s = st.borrow_mut();
-                s.active_page = 5;
-                s.monitor_scroll = 0;
-            });
-            layout(w);
-            let (lh_opt, pcs) = STATE.with(|st| {
-                let s = st.borrow();
-                (
-                    s.lan_hub.clone(),
-                    s.rows
-                        .iter()
-                        .filter(|r| r.is_online)
-                        .map(|r| r.pc.clone())
-                        .collect::<Vec<_>>(),
-                )
-            });
-            if let Some(lh) = lh_opt {
-                for pc in &pcs {
-                    LanHub::enqueue_command(&lh, pc, "SCREEN", "1");
-                }
-            }
-            unsafe {
-                for nav_id in [
-                    ID_NAV_DASH,
-                    ID_NAV_PORTAL,
-                    ID_CAT_LAB,
-                    ID_CAT_KELOLA,
-                    ID_CAT_DIAG,
-                    ID_CAT_AKTIV,
-                    ID_CAT_SISTEM,
-                ] {
-                    let c = GetDlgItem(w, nav_id);
-                    if c != 0 {
-                        InvalidateRect(c, 0, 0);
-                    }
-                }
-            }
-        }
-        ID_MON_SNAP_ALL_BTN => {
-            let (lh_opt, pcs) = STATE.with(|st| {
-                let s = st.borrow();
-                (
-                    s.lan_hub.clone(),
-                    s.rows
-                        .iter()
-                        .filter(|r| r.is_online)
-                        .map(|r| r.pc.clone())
-                        .collect::<Vec<_>>(),
-                )
-            });
-            if let Some(lh) = lh_opt {
-                for pc in &pcs {
-                    LanHub::enqueue_command(&lh, pc, "SCREEN", "1");
-                }
-            }
-            refresh(w, false);
-            unsafe {
-                let mg = GetDlgItem(w, ID_MONITOR_GRID);
-                if mg != 0 {
-                    InvalidateRect(mg, 0, 1);
-                }
-                let hc = GetDlgItem(w, ID_HIST_CANVAS);
-                if hc != 0 {
-                    InvalidateRect(hc, 0, 1);
-                }
-                let sb = GetDlgItem(w, ID_SIDEBAR_CANVAS);
-                if sb != 0 {
-                    InvalidateRect(sb, 0, 1);
-                }
-            }
-        }
-        ID_REMOTE_BTN => {
-            if let Some(r) = selected_record() {
-                open_remote_viewer_modal(w, &r.pc);
-            } else {
-                dialog(
+                set_text(
                     w,
-                    "Pilih salah satu komputer terlebih dahulu pada tabel atau halaman Monitoring.",
-                    0x30,
+                    ID_HIST_LAB_BTN,
+                    if next.is_empty() { "Semua Lab" } else { &next },
                 );
             }
-        }
-        ID_CAT_LAB => command(w, ID_NAV_DEVICES, 0),
-        ID_CAT_DIAG => command(w, ID_NAV_MONITOR, 0),
-        ID_CAT_KELOLA => command(w, ID_NAV_CONTROL, 0),
-        ID_CAT_AKTIV => command(w, ID_NAV_HISTORY, 0),
-        ID_CAT_SISTEM => command(w, ID_NAV_SYSTEM, 0),
-        ID_SEND_FILE_BTN | ID_DASH_SC_FILE => {
-            send_file_to_clients_flow(w);
-        }
-        ID_DASH_SC_INSTALL => {
-            show_fast_installer_link_dialog(w);
-        }
-        ID_DASH_SC_MON => {
-            command(w, ID_NAV_MONITOR, 0);
-        }
-        ID_DASH_SC_LOCK => {
-            dash_bulk_lock(w, true);
-        }
-        ID_DASH_SC_UNLOCK => {
-            dash_bulk_lock(w, false);
-        }
-        ID_DASH_SC_MSG => {
-            open_send_message_modal(w);
-        }
-        ID_DASH_SC_PORTAL => {
-            command(w, ID_NAV_PORTAL, 0);
-        }
-        ID_NAV_HISTORY | ID_DASH_SC_HIST => {
-            STATE.with(|st| {
-                let mut s = st.borrow_mut();
-                s.active_page = 6;
-                s.hist_filter_mode = 0;
-                s.hist_scroll = 0;
-            });
-            unsafe {
-                let btn = GetDlgItem(w, ID_HIST_FLAG_BTN);
-                if btn != 0 {
-                    SetWindowTextW(btn, wide(hist_filter_label(0)).as_ptr());
-                }
-            }
-            layout(w);
             unsafe {
                 let hc = GetDlgItem(w, ID_HIST_CANVAS);
                 if hc != 0 {
                     InvalidateRect(hc, 0, 1);
                 }
-                let sb = GetDlgItem(w, ID_SIDEBAR_CANVAS);
-                if sb != 0 {
-                    InvalidateRect(sb, 0, 1);
-                }
-            }
-        }
-        ID_NAV_HIST_WEB => {
-            STATE.with(|st| {
-                let mut s = st.borrow_mut();
-                s.active_page = 6;
-                s.hist_filter_mode = 1;
-                s.hist_scroll = 0;
-            });
-            unsafe {
-                let btn = GetDlgItem(w, ID_HIST_FLAG_BTN);
-                if btn != 0 {
-                    SetWindowTextW(btn, wide(hist_filter_label(1)).as_ptr());
-                }
-            }
-            layout(w);
-            unsafe {
-                let hc = GetDlgItem(w, ID_HIST_CANVAS);
-                if hc != 0 {
-                    InvalidateRect(hc, 0, 1);
-                }
-                let sb = GetDlgItem(w, ID_SIDEBAR_CANVAS);
-                if sb != 0 {
-                    InvalidateRect(sb, 0, 1);
-                }
-            }
-        }
-        ID_NAV_HIST_APP => {
-            STATE.with(|st| {
-                let mut s = st.borrow_mut();
-                s.active_page = 6;
-                s.hist_filter_mode = 2;
-                s.hist_scroll = 0;
-            });
-            unsafe {
-                let btn = GetDlgItem(w, ID_HIST_FLAG_BTN);
-                if btn != 0 {
-                    SetWindowTextW(btn, wide(hist_filter_label(2)).as_ptr());
-                }
-            }
-            layout(w);
-            unsafe {
-                let hc = GetDlgItem(w, ID_HIST_CANVAS);
-                if hc != 0 {
-                    InvalidateRect(hc, 0, 1);
-                }
-                let sb = GetDlgItem(w, ID_SIDEBAR_CANVAS);
-                if sb != 0 {
-                    InvalidateRect(sb, 0, 1);
-                }
-            }
-        }
-        ID_HIST_FLAG_BTN => {
-            let next = STATE.with(|st| {
-                let mut s = st.borrow_mut();
-                s.hist_filter_mode = (s.hist_filter_mode + 1) % 4;
-                s.hist_scroll = 0;
-                s.hist_filter_mode
-            });
-            unsafe {
-                let btn = GetDlgItem(w, ID_HIST_FLAG_BTN);
-                if btn != 0 {
-                    SetWindowTextW(btn, wide(hist_filter_label(next)).as_ptr());
-                    InvalidateRect(btn, 0, 0);
-                }
-                let hc = GetDlgItem(w, ID_HIST_CANVAS);
-                if hc != 0 {
-                    InvalidateRect(hc, 0, 1);
-                }
-                let sb = GetDlgItem(w, ID_SIDEBAR_CANVAS);
-                if sb != 0 {
-                    InvalidateRect(sb, 0, 1);
-                }
+                InvalidateRect(w, 0, 0);
             }
         }
         ID_MENU_APP_CTRL => open_app_control_modal(w),
@@ -14770,11 +14823,94 @@ fn command(w: H, id: i32, notify_code: usize) {
                 0x40,
             );
         }
+        ID_SET_COPY_PS => {
+            let (_, ip, port, _) = portal_active_urls();
+            let ps_cmd = format!(
+                "powershell -ep bypass -w hidden \"irm http://{ip}:{port}/install.ps1 | iex\""
+            );
+            copy_to_clipboard(w, &ps_cmd);
+            dialog(
+                w,
+                &format!("Perintah 0-Klik Win+R berhasil disalin:\n{ps_cmd}\n\nDi PC siswa: tekan Win+R → Paste → Enter."),
+                0x40,
+            );
+        }
+        ID_DASH_TOP_BTN => {
+            command(w, ID_NAV_HISTORY, 0);
+        }
+        ID_BLK_PRESET_SOC | ID_BLK_PRESET_GAME | ID_BLK_PRESET_AI => {
+            let add_doms: &[&str] = match id {
+                ID_BLK_PRESET_SOC => &["youtube.com", "tiktok.com", "instagram.com", "facebook.com", "x.com"],
+                ID_BLK_PRESET_GAME => &["roblox.com", "poki.com", "crazygames.com", "friv.com", "steampowered.com"],
+                _ => &["chatgpt.com", "gemini.google.com", "claude.ai", "perplexity.ai"],
+            };
+            let cur = get_text(w, ID_INL_BLOCK_EDIT);
+            let mut list: Vec<String> = cur
+                .split([',', ';', ' '])
+                .map(|s| s.trim().to_ascii_lowercase())
+                .filter(|s| !s.is_empty())
+                .collect();
+            for d in add_doms {
+                if !list.iter().any(|x| x == d) {
+                    list.push((*d).to_string());
+                }
+            }
+            let joined = list.join(", ");
+            set_text(w, ID_INL_BLOCK_EDIT, &joined);
+            STATE.with(|st| {
+                let mut s = st.borrow_mut();
+                s.blocked_domains = joined;
+            });
+        }
+        ID_SET_CHANGE_PW => {
+            if STATE.with(|st| st.borrow().current_role != "SUPERADMIN") {
+                dialog(w, "Hanya Superadmin yang dapat mengubah password Admin utama.", 0x30);
+                return;
+            }
+            let (res, old_pw, new_pw, new_pw2) = show_custom_modal(
+                w,
+                ModalKind::OpenUrl,
+                "Ubah Password Admin Utama",
+                "Masukkan password saat ini dan password baru minimal 6 karakter.",
+                &[
+                    ("Password Saat Ini", "", "Password lama...", true),
+                    ("Password Baru (Min. 6 Karakter)", "", "Password baru...", true),
+                    ("Ulangi Password Baru", "", "Ketik ulang...", true),
+                ],
+                "Simpan Password",
+                None,
+                "Batal",
+                "",
+            );
+            if res == 1 {
+                let ok_old = STATE.with(|st| st.borrow().admin_cfg.verify_password(&old_pw));
+                if !ok_old {
+                    dialog(w, "Password saat ini tidak cocok!", 0x10);
+                    return;
+                }
+                if new_pw.len() < 6 || new_pw != new_pw2 {
+                    dialog(w, "Password baru minimal 6 karakter dan harus sama dengan konfirmasi.", 0x30);
+                    return;
+                }
+                let new_salt = generate_lab_key();
+                let new_hash = hash_password(&new_salt, &new_pw);
+                STATE.with(|st| {
+                    let mut s = st.borrow_mut();
+                    s.admin_cfg.password_salt = new_salt;
+                    s.admin_cfg.password_hash = new_hash;
+                    let _ = s.admin_cfg.save();
+                });
+                record_audit_log("Superadmin memperbarui password Admin utama");
+                dialog(w, "Password Admin utama berhasil diperbarui!", 0x40);
+            }
+        }
         ID_INL_BLOCK_ON => {
             let doms = get_text(w, ID_INL_BLOCK_EDIT).trim().to_string();
             let (lh_opt, pcs) = STATE.with(|st| {
                 let mut s = st.borrow_mut();
                 s.blocked_domains = doms.clone();
+                s.admin_cfg.blocked_domains = doms.clone();
+                let _ = s.admin_cfg.save();
                 (
                     s.lan_hub.clone(),
                     s.rows
@@ -15380,18 +15516,27 @@ fn layout(w: H) {
 
     let row2_top = content_top + kpi_h + gap;
     let avail_h = (content_bot - row2_top - gap).max(scale(320));
-    let row2_h = (avail_h * 50 / 100).clamp(scale(200), scale(265));
+    let row2_h = (avail_h * 50 / 100).clamp(scale(204), scale(268));
     let left_w = ((inner_w - gap) * 65) / 100;
     let right_x = pad + left_w + gap;
 
+    let r2_avail = inner_w - gap * 2;
+    let r2_c1_w = (r2_avail * 37) / 100;
+    let r2_c2_w = (r2_avail * 33) / 100;
     let dash_chart_card = Rect {
         left: pad,
         top: row2_top,
-        right: pad + left_w,
+        right: pad + r2_c1_w,
+        bottom: row2_top + row2_h,
+    };
+    let dash_top_card = Rect {
+        left: dash_chart_card.right + gap,
+        top: row2_top,
+        right: dash_chart_card.right + gap + r2_c2_w,
         bottom: row2_top + row2_h,
     };
     let dash_health_card = Rect {
-        left: right_x,
+        left: dash_top_card.right + gap,
         top: row2_top,
         right: pad + inner_w,
         bottom: row2_top + row2_h,
@@ -15516,6 +15661,7 @@ fn layout(w: H) {
             page_hdr,
             kpi_cards,
             dash_chart_card,
+            dash_top_card,
             dash_health_card,
             dash_left_card,
             dash_alert_card,
@@ -15584,11 +15730,11 @@ fn layout(w: H) {
     let tb_btn_h = scale(34);
     let tb_btn_y = (topbar_h - tb_btn_h) / 2;
     let nav_items = [
-        (ID_NAV_DASH, scale(104)),
-        (ID_CAT_LAB, scale(104)),
-        (ID_NAV_PORTAL, scale(122)),
-        (ID_CAT_AKTIV, scale(104)),
-        (ID_CAT_SISTEM, scale(108)),
+        (ID_NAV_DASH, scale(116)),
+        (ID_CAT_LAB, scale(116)),
+        (ID_NAV_PORTAL, scale(136)),
+        (ID_CAT_AKTIV, scale(116)),
+        (ID_CAT_SISTEM, scale(122)),
     ];
     if nav_sidebar {
         for (nid, _) in nav_items {
@@ -15693,6 +15839,14 @@ fn layout(w: H) {
         dash_chart_card.top + scale(10),
         scale(122),
         scale(30),
+    );
+    show_mv(
+        ID_DASH_TOP_BTN,
+        page == 0,
+        dash_top_card.right - scale(116),
+        dash_top_card.top + scale(10),
+        scale(102),
+        scale(26),
     );
 
     // --- PAGE 1: RUANG LAB (Unified Grid / Tabel / Denah + Right Inspector Panel) ---
@@ -15853,7 +16007,7 @@ fn layout(w: H) {
         } else {
             portal_status_card.top + scale(118)
         },
-        if in_specific_lab { iw_half } else { scale(196) },
+        if in_specific_lab { iw_half } else { scale(172) },
         if in_specific_lab { ibtn_h } else { scale(38) },
     );
     let r3 = r2 + ibtn_h + igap;
@@ -15928,27 +16082,27 @@ fn layout(w: H) {
     let p_btn_y = portal_status_card.bottom - scale(50);
     let mut px = portal_status_card.left + f_pad;
     for (pid, pw) in [
-        (ID_INL_PORTAL_SAVE, scale(156)),
-        (ID_PORTAL_BROWSER_BTN, scale(128)),
-        (ID_PORTAL_COPY_BTN, scale(108)),
-        (ID_PORTAL_FOLDER_BTN, scale(124)),
-        (ID_PORTAL_PUSH_BTN, scale(136)),
+        (ID_INL_PORTAL_SAVE, scale(172)),
+        (ID_PORTAL_BROWSER_BTN, scale(142)),
+        (ID_PORTAL_COPY_BTN, scale(122)),
+        (ID_PORTAL_FOLDER_BTN, scale(140)),
+        (ID_PORTAL_PUSH_BTN, scale(152)),
     ] {
         if is_p_tugas {
             show_mv(pid, true, px, p_btn_y, pw, scale(36));
             px += pw + scale(8);
         } else if is_p_materi && (pid == ID_PORTAL_FOLDER_BTN || pid == ID_PORTAL_BROWSER_BTN) {
             let mx = if pid == ID_PORTAL_FOLDER_BTN {
-                portal_status_card.left + scale(224)
+                portal_status_card.left + scale(198)
             } else {
-                portal_status_card.left + scale(360)
+                portal_status_card.left + scale(350)
             };
             show_mv(
                 pid,
                 true,
                 mx,
                 portal_status_card.top + scale(118),
-                scale(128),
+                scale(144),
                 scale(38),
             );
         } else {
@@ -15957,15 +16111,24 @@ fn layout(w: H) {
     }
 
     // --- PAGE 6: RIWAYAT AKTIVITAS ---
-    let hx_clr = toolbar_card.right - scale(14) - scale(104);
-    let hx_exp = hx_clr - scale(8) - scale(116);
-    let hx_flg = hx_exp - scale(8) - scale(148);
+    let hx_clr = toolbar_card.right - scale(14) - scale(118);
+    let hx_exp = hx_clr - scale(8) - scale(130);
+    let hx_flg = hx_exp - scale(8) - scale(164);
+    let hx_lab = hx_flg - scale(8) - scale(170);
+    show_mv(
+        ID_HIST_LAB_BTN,
+        page == 6,
+        hx_lab,
+        pill_y,
+        scale(170),
+        pill_h,
+    );
     show_mv(
         ID_HIST_CLEAR_BTN,
         page == 6,
         hx_clr,
         pill_y,
-        scale(104),
+        scale(118),
         pill_h,
     );
     show_mv(
@@ -15973,7 +16136,7 @@ fn layout(w: H) {
         page == 6,
         hx_exp,
         pill_y,
-        scale(116),
+        scale(130),
         pill_h,
     );
     show_mv(
@@ -15981,7 +16144,7 @@ fn layout(w: H) {
         page == 6,
         hx_flg,
         pill_y,
-        scale(148),
+        scale(164),
         pill_h,
     );
     show_mv(
@@ -16004,10 +16167,10 @@ fn layout(w: H) {
     // --- PAGE 4: PENGATURAN (4 Clean Inline Sub-Tabs) ---
     let mut stx = toolbar_card.left + scale(12);
     for (sid, sw) in [
-        (ID_SET_SUB_INSTALL, scale(126)),
-        (ID_SET_SUB_BLOCK, scale(118)),
-        (ID_SET_SUB_SCHED, scale(132)),
-        (ID_SET_SUB_SYS, scale(148)),
+        (ID_SET_SUB_INSTALL, scale(140)),
+        (ID_SET_SUB_BLOCK, scale(132)),
+        (ID_SET_SUB_SCHED, scale(148)),
+        (ID_SET_SUB_SYS, scale(154)),
     ] {
         show_mv(sid, page == 4, stx, pill_y, sw, pill_h);
         stx += sw + scale(6);
@@ -16033,19 +16196,27 @@ fn layout(w: H) {
         is_s_inst,
         sys_sec_card.left + scale(190),
         s0_y,
-        scale(152),
+        scale(142),
+        scale(38),
+    );
+    show_mv(
+        ID_SET_COPY_PS,
+        is_s_inst,
+        sys_sec_card.left + scale(340),
+        s0_y,
+        scale(146),
         scale(38),
     );
     show_mv(
         ID_SYS_OTA_BTN,
         is_s_inst,
-        sys_sec_card.left + scale(350),
+        sys_sec_card.left + scale(494),
         s0_y,
-        scale(172),
+        scale(178),
         scale(38),
     );
 
-    // Sub-tab 1: Blokir Situs (Inline Edit, No Pop-up!)
+    // Sub-tab 1: Blokir Situs (Inline Edit + Quick Presets!)
     show_mv(
         ID_INL_BLOCK_EDIT,
         is_s_blk,
@@ -16054,22 +16225,17 @@ fn layout(w: H) {
         (sys_sec_card.right - sys_sec_card.left) - scale(56),
         scale(22),
     );
-    show_mv(
-        ID_INL_BLOCK_ON,
-        is_s_blk,
-        sys_sec_card.left + scale(18),
-        sys_sec_card.top + scale(146),
-        scale(210),
-        scale(38),
-    );
-    show_mv(
-        ID_INL_BLOCK_OFF,
-        is_s_blk,
-        sys_sec_card.left + scale(238),
-        sys_sec_card.top + scale(146),
-        scale(168),
-        scale(38),
-    );
+    let mut bx_p = sys_sec_card.left + scale(18);
+    for (bid, bw) in [
+        (ID_INL_BLOCK_ON, scale(178)),
+        (ID_INL_BLOCK_OFF, scale(172)),
+        (ID_BLK_PRESET_SOC, scale(122)),
+        (ID_BLK_PRESET_GAME, scale(114)),
+        (ID_BLK_PRESET_AI, scale(126)),
+    ] {
+        show_mv(bid, is_s_blk, bx_p, sys_sec_card.top + scale(146), bw, scale(38));
+        bx_p += bw + scale(8);
+    }
 
     // Sub-tab 2: Jadwal & Daya
     show_mv(
@@ -16091,11 +16257,11 @@ fn layout(w: H) {
     let mut dy_x = sys_smb_card.left + scale(18);
     let dy_y = sys_smb_card.top + scale(88);
     for (bid, bw) in [
-        (ID_WAKE_ALL_BTN, scale(136)),
-        (ID_SHUT_ALL_BTN, scale(136)),
-        (ID_ABORT_BTN, scale(122)),
-        (ID_SYS_SLEEP_BTN, scale(132)),
-        (ID_SYS_LOGOFF_BTN, scale(136)),
+        (ID_WAKE_ALL_BTN, scale(152)),
+        (ID_SHUT_ALL_BTN, scale(152)),
+        (ID_ABORT_BTN, scale(138)),
+        (ID_SYS_SLEEP_BTN, scale(146)),
+        (ID_SYS_LOGOFF_BTN, scale(148)),
     ] {
         show_mv(bid, is_s_sch, dy_x, dy_y, bw, scale(38));
         dy_x += bw + scale(8);
@@ -16105,11 +16271,12 @@ fn layout(w: H) {
     let mut sy_x1 = sys_sec_card.left + scale(18);
     let sy_y1 = sys_sec_card.top + scale(134);
     for (bid, bw) in [
-        (ID_MENU_MOBILE_PWA, scale(152)),
-        (ID_SET_MANAGE_LABS, scale(146)),
+        (ID_MENU_MOBILE_PWA, scale(156)),
+        (ID_SET_MANAGE_LABS, scale(148)),
         (ID_MENU_USERS, scale(126)),
-        (ID_SYS_COPYKEY_BTN, scale(136)),
-        (ID_SYS_FIREWALL_BTN, scale(132)),
+        (ID_SET_CHANGE_PW, scale(146)),
+        (ID_SYS_COPYKEY_BTN, scale(144)),
+        (ID_SYS_FIREWALL_BTN, scale(136)),
     ] {
         let vis = match bid {
             ID_SYS_FIREWALL_BTN => {
@@ -16117,16 +16284,18 @@ fn layout(w: H) {
                     show_mv(
                         bid,
                         true,
-                        sys_sec_card.left + scale(530),
+                        sys_sec_card.left + scale(680),
                         s0_y,
-                        scale(150),
+                        scale(152),
                         scale(38),
                     );
                     continue;
                 }
                 is_s_sys && is_super
             }
-            ID_SET_MANAGE_LABS | ID_MENU_USERS | ID_SYS_COPYKEY_BTN => is_s_sys && is_super,
+            ID_SET_MANAGE_LABS | ID_MENU_USERS | ID_SYS_COPYKEY_BTN | ID_SET_CHANGE_PW => {
+                is_s_sys && is_super
+            }
             _ => is_s_sys,
         };
         show_mv(bid, vis, sy_x1, sy_y1, bw, scale(38));
@@ -16137,11 +16306,11 @@ fn layout(w: H) {
     let mut sy_x2 = sys_smb_card.left + scale(18);
     let sy_y2 = sys_smb_card.top + scale(88);
     for (bid, bw) in [
-        (ID_LAYOUT_TOGGLE_BTN, scale(172)),
-        (ID_EXPORT_BTN, scale(134)),
-        (ID_MENU_AUDIT, scale(118)),
-        (ID_MENU_HW_HIST, scale(148)),
-        (ID_MENU_ABOUT, scale(124)),
+        (ID_LAYOUT_TOGGLE_BTN, scale(184)),
+        (ID_EXPORT_BTN, scale(148)),
+        (ID_MENU_AUDIT, scale(132)),
+        (ID_MENU_HW_HIST, scale(162)),
+        (ID_MENU_ABOUT, scale(136)),
     ] {
         show_mv(bid, is_s_sys, sy_x2, sy_y2, bw, scale(38));
         sy_x2 += bw + scale(8);
@@ -16257,6 +16426,13 @@ fn is_pill_button_id(id: i32) -> bool {
             | ID_TAB_ONLINE
             | ID_TAB_OFFLINE
             | ID_TAB_ISSUE
+            | ID_HIST_LAB_BTN
+            | ID_DASH_TOP_BTN
+            | ID_SET_COPY_PS
+            | ID_BLK_PRESET_SOC
+            | ID_BLK_PRESET_GAME
+            | ID_BLK_PRESET_AI
+            | ID_SET_CHANGE_PW
     )
 }
 
@@ -16994,6 +17170,12 @@ fn main() {
                 s.selected_lab = locked_lab.clone();
                 s.active_page = 1;
             }
+            if !admin_cfg.blocked_domains.trim().is_empty() {
+                s.blocked_domains = admin_cfg.blocked_domains.clone();
+            }
+            if cur_role == "GURU" && !locked_lab.is_empty() {
+                s.hist_lab_filter = locked_lab.clone();
+            }
             s.lan_hub = Some(Arc::clone(&hub));
             s.portal_hub = Some(Arc::clone(&p_hub));
             s.seating_pos = load_seating_map();
@@ -17153,6 +17335,12 @@ fn main() {
         add_pill(ID_LAB_BACK_ALL, "← Semua Lab");
         add_pill(ID_SET_MANAGE_LABS, "Atur Jumlah Lab");
         add_pill(ID_RENAME_LAB_BTN, "Ganti Nama Lab");
+        add_pill(ID_DASH_TOP_BTN, "Lihat semua");
+        add_pill(ID_SET_COPY_PS, "Salin Win+R");
+        add_pill(ID_BLK_PRESET_SOC, "+ Sosmed");
+        add_pill(ID_BLK_PRESET_GAME, "+ Game");
+        add_pill(ID_BLK_PRESET_AI, "+ AI / GPT");
+        add_pill(ID_SET_CHANGE_PW, "Ubah Password");
         let ed_pdom = add(
             "EDIT",
             ID_INL_PORTAL_DOM,
@@ -17239,6 +17427,7 @@ fn main() {
         add_pill(ID_DASH_SC_PORTAL, "Portal Tugas");
         add_pill(ID_DASH_SC_HIST, "Riwayat Klien");
         add_pill(ID_HIST_FLAG_BTN, "Semua Aktivitas");
+        add_pill(ID_HIST_LAB_BTN, "Semua Lab");
         add_pill(ID_HIST_EXPORT_BTN, "Ekspor CSV");
         add_pill(ID_HIST_CLEAR_BTN, "Bersihkan");
         add_pill(ID_SYS_FIREWALL_BTN, "Buka Firewall");

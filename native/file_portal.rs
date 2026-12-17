@@ -809,8 +809,8 @@ fn parse_multipart(body: &[u8], boundary: &str) -> Option<ParsedUpload> {
 }
 
 fn handle_http_connection(mut stream: TcpStream, hub: Arc<Mutex<PortalHub>>) {
-    let _ = stream.set_read_timeout(Some(Duration::from_secs(15)));
-    let _ = stream.set_write_timeout(Some(Duration::from_secs(15)));
+    let _ = stream.set_read_timeout(Some(Duration::from_secs(60)));
+    let _ = stream.set_write_timeout(Some(Duration::from_secs(30)));
     let client_ip = stream
         .peer_addr()
         .map(|a| a.ip().to_string())
@@ -1891,14 +1891,16 @@ const PORTAL_HTML: &str = r##"<!DOCTYPE html>
   .badge-warn { background: var(--warn-bg); color: var(--warn); }
   .badge-err { background: var(--err-bg); color: var(--err); }
   .btn-icon {
-    height: 34px; padding: 0 12px; border-radius: 8px;
+    height: 36px; padding: 0 13px; border-radius: 9px;
     border: 1px solid var(--line); background: var(--surface-2); color: var(--text);
-    font-size: 12px; font-weight: 700; cursor: pointer;
-    display: inline-flex; align-items: center; gap: 6px;
+    font-size: 12.5px; font-weight: 700; font-family: inherit; cursor: pointer;
+    text-decoration: none;
+    display: inline-flex; align-items: center; justify-content: center; gap: 7px;
     transition: all .2s cubic-bezier(.22,1,.36,1);
   }
-  .btn-icon:hover { background: var(--pale); transform: translateY(-1px); }
+  .btn-icon:hover { background: var(--pale); border-color: var(--muted); transform: translateY(-1px); }
   .btn-icon:active { transform: scale(.97); }
+  .btn-icon svg, .tab svg, .btn-submit svg, .btn-dl svg, .m-btn svg, .fc-rm svg { flex-shrink: 0; }
   .tabs {
     display: inline-flex; gap: 6px; padding: 5px;
     background: var(--surface); border: 1px solid var(--line);
@@ -1906,7 +1908,8 @@ const PORTAL_HTML: &str = r##"<!DOCTYPE html>
   }
   .tab {
     border: none; background: transparent; color: var(--muted);
-    padding: 9px 18px; border-radius: 7px; font-size: 13px; font-weight: 700;
+    padding: 9px 18px; border-radius: 7px; font-size: 13px; font-weight: 700; font-family: inherit;
+    display: inline-flex; align-items: center; gap: 7px;
     cursor: pointer; transition: all .2s cubic-bezier(.22,1,.36,1);
   }
   .tab.active { background: var(--primary); color: var(--surface); }
@@ -1987,9 +1990,12 @@ const PORTAL_HTML: &str = r##"<!DOCTYPE html>
   .fc-name { font-size: 13px; font-weight: 700; color: var(--ok); word-break: break-all; }
   .fc-meta { font-size: 11.5px; color: var(--muted); margin-top: 2px; }
   .fc-rm {
-    border: none; background: var(--surface); color: var(--err);
-    padding: 5px 10px; border-radius: 6px; font-size: 11.5px; font-weight: 700; cursor: pointer;
+    border: 1px solid rgba(220,38,38,.2); background: var(--surface); color: var(--err);
+    padding: 6px 11px; border-radius: 7px; font-size: 12px; font-weight: 700; font-family: inherit;
+    display: inline-flex; align-items: center; gap: 5px; cursor: pointer;
+    transition: all .18s ease;
   }
+  .fc-rm:hover { background: var(--err-bg); }
   .prog-wrap {
     display: none; margin-top: 14px; background: var(--pale);
     border-radius: 6px; height: 8px; overflow: hidden;
@@ -2000,14 +2006,59 @@ const PORTAL_HTML: &str = r##"<!DOCTYPE html>
   }
   .btn-submit {
     width: 100%; height: 46px; margin-top: 16px; border: none; border-radius: 10px;
-    background: var(--primary); color: var(--surface);
+    background: var(--primary); color: var(--surface); font-family: inherit;
     font-size: 14px; font-weight: 800; cursor: pointer;
+    display: inline-flex; align-items: center; justify-content: center; gap: 8px;
     transition: all .2s cubic-bezier(.22,1,.36,1);
   }
   body.dark .btn-submit { color: #09090B; }
   .btn-submit:hover { background: var(--primary-h); transform: translateY(-1px); }
   .btn-submit:active { transform: scale(.985); }
   .btn-submit:disabled { opacity: .55; cursor: not-allowed; transform: none; }
+  .btn-dl {
+    padding: 8px 14px; border-radius: 8px; background: var(--primary); color: var(--surface);
+    text-decoration: none; font-size: 12.5px; font-weight: 700; white-space: nowrap;
+    display: inline-flex; align-items: center; gap: 6px;
+    transition: all .18s ease;
+  }
+  .btn-dl:hover { background: var(--primary-h); transform: translateY(-1px); }
+  body.dark .btn-dl { color: #09090B; }
+  dialog.ink-modal {
+    margin: auto; border: 1px solid var(--line); border-radius: 14px;
+    background: var(--surface); color: var(--text); padding: 24px;
+    width: min(440px, calc(100vw - 32px)); box-shadow: 0 20px 50px rgba(0,0,0,.22);
+    font-family: inherit;
+  }
+  dialog.ink-modal:modal { overscroll-behavior: contain; }
+  dialog.ink-modal::backdrop {
+    background: rgba(9,9,11,.52); backdrop-filter: blur(4px);
+    overflow: hidden; overscroll-behavior: contain;
+  }
+  .m-hdr { display: flex; align-items: center; gap: 12px; margin-bottom: 12px; }
+  .m-ico {
+    width: 40px; height: 40px; border-radius: 10px; flex-shrink: 0;
+    background: var(--ok-bg); color: var(--ok); display: grid; place-items: center;
+  }
+  .m-title { font-size: 16px; font-weight: 800; letter-spacing: -.2px; }
+  .m-desc { font-size: 13px; color: var(--muted); line-height: 1.5; margin-bottom: 14px; }
+  .m-info {
+    background: var(--surface-2); border: 1px solid var(--line); border-radius: 10px;
+    padding: 12px 14px; font-size: 12.5px; line-height: 1.65; margin-bottom: 18px;
+  }
+  .m-info strong { color: var(--text); }
+  .m-actions { display: flex; justify-content: flex-end; gap: 10px; }
+  .m-btn {
+    height: 40px; padding: 0 16px; border-radius: 9px; font-family: inherit;
+    font-size: 13px; font-weight: 700; cursor: pointer; border: 1px solid transparent;
+    display: inline-flex; align-items: center; justify-content: center; gap: 7px;
+    transition: all .18s cubic-bezier(.22,1,.36,1);
+  }
+  .m-btn:active { transform: scale(.97); }
+  .m-btn-sec { background: var(--surface-2); color: var(--text); border-color: var(--line); }
+  .m-btn-sec:hover { background: var(--pale); }
+  .m-btn-pri { background: var(--primary); color: var(--surface); }
+  body.dark .m-btn-pri { color: #09090B; }
+  .m-btn-pri:hover { background: var(--primary-h); }
   .alert {
     display: none; margin-top: 14px; padding: 12px 14px; border-radius: 8px;
     font-size: 13px; font-weight: 600; line-height: 1.4;
@@ -2037,11 +2088,6 @@ const PORTAL_HTML: &str = r##"<!DOCTYPE html>
     padding: 14px 16px; border-radius: 10px; background: var(--surface-2);
     border: 1px solid var(--line); margin-bottom: 10px;
   }
-  .btn-dl {
-    padding: 8px 14px; border-radius: 8px; background: var(--primary); color: var(--surface);
-    text-decoration: none; font-size: 12.5px; font-weight: 700; white-space: nowrap;
-  }
-  body.dark .btn-dl { color: #09090B; }
 </style>
 </head>
 <body>
@@ -2056,14 +2102,14 @@ const PORTAL_HTML: &str = r##"<!DOCTYPE html>
     </div>
     <div class="top-right">
       <span class="badge badge-ok" id="statusPill">Mode Privasi Aktif</span>
-      <a class="btn-icon" href="/live" target="_blank">Siaran Live</a>
-      <button class="btn-icon" id="themeToggle" type="button">Tema</button>
+      <a class="btn-icon" href="/live" target="_blank"><svg width="15" height="15" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2.2"><rect x="2" y="3" width="20" height="14" rx="2"/><line x1="8" y1="21" x2="16" y2="21"/><line x1="12" y1="17" x2="12" y2="21"/></svg><span>Siaran Live</span></a>
+      <button class="btn-icon" id="themeToggle" type="button"><svg width="15" height="15" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2.2"><path d="M21 12.79A9 9 0 1 1 11.21 3 7 7 0 0 0 21 12.79z"/></svg><span>Tema</span></button>
     </div>
   </header>
 
   <div class="tabs">
-    <button class="tab active" id="tabTugas" type="button">Kumpul Tugas</button>
-    <button class="tab" id="tabMateri" type="button">Materi dari Guru</button>
+    <button class="tab active" id="tabTugas" type="button"><svg width="15" height="15" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2.2"><path d="M21 15v4a2 2 0 0 1-2 2H5a2 2 0 0 1-2-2v-4"/><polyline points="17 8 12 3 7 8"/><line x1="12" y1="3" x2="12" y2="15"/></svg><span>Kumpul Tugas</span></button>
+    <button class="tab" id="tabMateri" type="button"><svg width="15" height="15" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2.2"><path d="M14 2H6a2 2 0 0 0-2 2v16a2 2 0 0 0 2 2h12a2 2 0 0 0 2-2V8z"/><polyline points="14 2 14 8 20 8"/><line x1="16" y1="13" x2="8" y2="13"/><line x1="16" y1="17" x2="8" y2="17"/></svg><span>Materi dari Guru</span></button>
   </div>
 
   <section id="secTugas" class="grid">
@@ -2094,7 +2140,7 @@ const PORTAL_HTML: &str = r##"<!DOCTYPE html>
         <div class="field">
           <label id="fileLbl">File Tugas *</label>
           <div class="dropzone" id="dropZone">
-            <input type="file" id="fileInput" name="file" required>
+            <input type="file" id="fileInput" name="file">
             <div class="dz-ico">
               <svg width="24" height="24" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2"><path d="M21 15v4a2 2 0 0 1-2 2H5a2 2 0 0 1-2-2v-4"/><polyline points="17 8 12 3 7 8"/><line x1="12" y1="3" x2="12" y2="15"/></svg>
             </div>
@@ -2106,11 +2152,11 @@ const PORTAL_HTML: &str = r##"<!DOCTYPE html>
               <div class="fc-name" id="fcName">-</div>
               <div class="fc-meta" id="fcMeta">-</div>
             </div>
-            <button type="button" class="fc-rm" id="fcRm">Ganti</button>
+            <button type="button" class="fc-rm" id="fcRm"><svg width="13" height="13" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2.4"><line x1="18" y1="6" x2="6" y2="18"/><line x1="6" y1="6" x2="18" y2="18"/></svg><span>Ganti</span></button>
           </div>
         </div>
         <div class="prog-wrap" id="progWrap"><div class="prog-fill" id="progFill"></div></div>
-        <button class="btn-submit" id="submitBtn" type="submit">Kumpulkan Tugas Sekarang</button>
+        <button class="btn-submit" id="submitBtn" type="submit"><svg width="17" height="17" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2.2"><line x1="22" y1="2" x2="11" y2="13"/><polygon points="22 2 15 22 11 13 2 9 22 2"/></svg><span id="submitLbl">Kumpulkan Tugas Sekarang</span></button>
         <div class="alert" id="alertBox"></div>
       </form>
     </div>
@@ -2143,11 +2189,24 @@ const PORTAL_HTML: &str = r##"<!DOCTYPE html>
         <div class="card-title">Materi & Bahan Praktikum dari Guru</div>
         <div class="card-desc">Unduh file modul, soal, atau bahan praktik langsung lewat jaringan lokal tanpa internet.</div>
       </div>
-      <button class="btn-icon" type="button" onclick="loadMaterials()">Segarkan</button>
+      <button class="btn-icon" type="button" onclick="loadMaterials()"><svg width="15" height="15" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2.2"><polyline points="23 4 23 10 17 10"/><path d="M20.49 15a9 9 0 1 1-2.12-9.36L23 10"/></svg><span>Segarkan</span></button>
     </div>
     <div id="matList"><div class="empty">Memuat daftar materi...</div></div>
   </section>
 </div>
+
+<dialog class="ink-modal" id="confirmModal" closedby="any" aria-labelledby="cmTitle">
+  <div class="m-hdr">
+    <div class="m-ico"><svg width="20" height="20" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2.3"><path d="M21 15v4a2 2 0 0 1-2 2H5a2 2 0 0 1-2-2v-4"/><polyline points="17 8 12 3 7 8"/><line x1="12" y1="3" x2="12" y2="15"/></svg></div>
+    <div><h1 class="m-title" id="cmTitle">Konfirmasi Pengumpulan Tugas</h1></div>
+  </div>
+  <p class="m-desc">Pastikan data nama, kelas, dan file tugas sudah benar sebelum dikirim ke PC Guru.</p>
+  <div class="m-info" id="cmInfo"></div>
+  <form method="dialog" class="m-actions">
+    <button class="m-btn m-btn-sec" value="cancel" autofocus><svg width="15" height="15" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2.2"><line x1="18" y1="6" x2="6" y2="18"/><line x1="6" y1="6" x2="18" y2="18"/></svg><span>Periksa Lagi</span></button>
+    <button class="m-btn m-btn-pri" value="confirm"><svg width="15" height="15" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2.2"><polyline points="20 6 9 17 4 12"/></svg><span>Ya, Kirim Sekarang</span></button>
+  </form>
+</dialog>
 
 <script>
 const fi = document.getElementById('fileInput');
@@ -2156,6 +2215,19 @@ const fc = document.getElementById('fileChip');
 const fk = document.getElementById('filterKelas');
 const alertBox = document.getElementById('alertBox');
 let allSubs = [];
+let selectedFile = null;
+
+if (!('closedBy' in HTMLDialogElement.prototype)) {
+  const outside = (e, dlg) => {
+    const r = dlg.getBoundingClientRect();
+    return e.clientX < r.left || e.clientX > r.right || e.clientY < r.top || e.clientY > r.bottom;
+  };
+  for (const dlg of document.querySelectorAll('dialog[closedby="any"]')) {
+    let pressedOutside = false;
+    dlg.addEventListener('pointerdown', e => { pressedOutside = outside(e, dlg); });
+    dlg.addEventListener('pointerup', e => { if (pressedOutside && outside(e, dlg)) dlg.close(); });
+  }
+}
 
 function esc(s){return String(s||'').replace(/[&<>"']/g,m=>({'&':'&amp;','<':'&lt;','>':'&gt;','"':'&quot;',"'":'&#39;'}[m]));}
 function fmtSize(b){if(b>=1048576)return(b/1048576).toFixed(2)+' MB';return Math.max(1,Math.round(b/1024))+' KB';}
@@ -2181,18 +2253,19 @@ document.getElementById('tabMateri').onclick=()=>{
 };
 
 function updateFileUI(){
-  if(fi.files&&fi.files.length){
-    const f=fi.files[0];
+  const f = selectedFile || (fi.files && fi.files.length ? fi.files[0] : null);
+  if(f){
+    selectedFile = f;
     document.getElementById('fcName').textContent=f.name;
     document.getElementById('fcMeta').textContent=fmtSize(f.size)+' · Siap diunggah';
     fc.classList.add('show');
-  }else{fc.classList.remove('show');}
+  }else{selectedFile=null;fc.classList.remove('show');}
 }
-fi.addEventListener('change',updateFileUI);
-document.getElementById('fcRm').onclick=()=>{fi.value='';updateFileUI();};
+fi.addEventListener('change',()=>{selectedFile=(fi.files&&fi.files.length)?fi.files[0]:null;updateFileUI();});
+document.getElementById('fcRm').onclick=()=>{fi.value='';selectedFile=null;updateFileUI();};
 ['dragenter','dragover'].forEach(ev=>dz.addEventListener(ev,e=>{e.preventDefault();dz.classList.add('drag');}));
 ['dragleave','drop'].forEach(ev=>dz.addEventListener(ev,e=>{e.preventDefault();dz.classList.remove('drag');}));
-dz.addEventListener('drop',e=>{if(e.dataTransfer.files.length){fi.files=e.dataTransfer.files;updateFileUI();}});
+dz.addEventListener('drop',e=>{if(e.dataTransfer&&e.dataTransfer.files&&e.dataTransfer.files.length){selectedFile=e.dataTransfer.files[0];try{fi.files=e.dataTransfer.files;}catch{}updateFileUI();}});
 
 function bindCustomDropdown(wrapId, btnId, menuId, lblId, inputId, onChange){
   const wrap=document.getElementById(wrapId),btn=document.getElementById(btnId),menu=document.getElementById(menuId),lbl=document.getElementById(lblId),inp=document.getElementById(inputId);
@@ -2221,14 +2294,17 @@ const setFilterOpts=bindCustomDropdown('cddFilter','cddFilterBtn','cddFilterMenu
 async function loadInfo(){
   try{
     const r=await fetch('/api/info');const d=await r.json();
-    document.getElementById('portalTitle').textContent='InksLab · '+(d.title||'Portal Tugas');
-    document.getElementById('formTitle').textContent='Unggah: '+(d.title||'Tugas Praktikum');
+    const title=d.assignment||d.title||d.lab||'Portal Tugas';
+    document.getElementById('portalTitle').textContent='InksLab · '+title;
+    document.getElementById('formTitle').textContent='Unggah: '+title;
     document.getElementById('portalAddr').textContent='Lokal: http://'+d.domain+':'+d.port+' · IP: http://'+d.ip+':'+d.port;
-    document.getElementById('dzSub').textContent='Maks '+d.max_mb+' MB · '+(d.allowed_exts&&d.allowed_exts.length?d.allowed_exts.join(', '):'Semua tipe file');
+    const exts=Array.isArray(d.allowed_exts)?d.allowed_exts:String(d.allowed_exts||'').split(/[,;\s]+/).map(s=>s.trim()).filter(Boolean);
+    document.getElementById('dzSub').textContent='Maks '+(d.max_mb||50)+' MB · '+(exts.length?exts.join(', '):'Semua tipe file');
     const st=document.getElementById('statusPill');
     if(!d.accepting){st.textContent='Upload Ditutup';st.className='badge badge-err';document.getElementById('submitBtn').disabled=true;}
     else{st.textContent='Mode Privasi Aktif';st.className='badge badge-ok';document.getElementById('submitBtn').disabled=false;}
-    const clsList=(d.classes||[]).map(c=>({val:c,lbl:c}));
+    const rawCls=(d.classes&&d.classes.length)?d.classes:['Umum'];
+    const clsList=rawCls.map(c=>({val:c,lbl:c}));
     setKelasOpts(clsList);
     setFilterOpts([{val:'',lbl:'Semua Kelas'},...clsList]);
     allSubs=d.submissions||[];
@@ -2260,32 +2336,64 @@ async function loadMaterials(){
     box.innerHTML=list.map(m=>`
       <div class="mat-card">
         <div><div class="row-name">${esc(m.name)}</div><div class="row-sub">${fmtSize(m.size)}</div></div>
-        <a class="btn-dl" href="/materials/${encodeURIComponent(m.name)}" download>Unduh File</a>
+        <a class="btn-dl" href="/materials/${encodeURIComponent(m.name)}" download><svg width="14" height="14" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2.2"><path d="M21 15v4a2 2 0 0 1-2 2H5a2 2 0 0 1-2-2v-4"/><polyline points="7 10 12 15 17 10"/><line x1="12" y1="15" x2="12" y2="3"/></svg><span>Unduh File</span></a>
       </div>
     `).join('');
   }catch(e){box.innerHTML='<div class="empty">Gagal memuat daftar materi.</div>';}
 }
 
-document.getElementById('uploadForm').addEventListener('submit',e=>{
-  e.preventDefault();
-  if(!fi.files.length)return;
-  const btn=document.getElementById('submitBtn'),pw=document.getElementById('progWrap'),pf=document.getElementById('progFill');
-  btn.disabled=true;btn.textContent='Mengunggah...';pw.style.display='block';pf.style.width='8%';
+function performUpload(namaVal, kelasVal, catatanVal, fileObj){
+  const btn=document.getElementById('submitBtn'),lbl=document.getElementById('submitLbl'),pw=document.getElementById('progWrap'),pf=document.getElementById('progFill');
+  btn.disabled=true;lbl.textContent='Mengunggah...';pw.style.display='block';pf.style.width='8%';
   alertBox.className='alert';alertBox.textContent='';
-  const fd=new FormData(e.target),xhr=new XMLHttpRequest();
+  const fd=new FormData();
+  fd.append('nama',namaVal);
+  fd.append('kelas',kelasVal);
+  fd.append('catatan',catatanVal);
+  fd.append('file',fileObj,fileObj.name);
+  const xhr=new XMLHttpRequest();
   xhr.open('POST','/api/upload',true);
   xhr.upload.onprogress=ev=>{if(ev.lengthComputable)pf.style.width=Math.round(ev.loaded*100/ev.total)+'%';};
   xhr.onload=()=>{
-    btn.disabled=false;btn.textContent='Kumpulkan Tugas Sekarang';
+    btn.disabled=false;lbl.textContent='Kumpulkan Tugas Sekarang';
     setTimeout(()=>{pw.style.display='none';pf.style.width='0%';},500);
     try{
       const res=JSON.parse(xhr.responseText);
-      if(res.ok){alertBox.className='alert ok';alertBox.textContent=res.message;fi.value='';updateFileUI();document.getElementById('catatan').value='';loadInfo();}
+      if(res.ok){alertBox.className='alert ok';alertBox.textContent=res.message;fi.value='';selectedFile=null;updateFileUI();document.getElementById('catatan').value='';loadInfo();}
       else{alertBox.className='alert err';alertBox.textContent=res.message||'Gagal mengunggah.';}
     }catch{alertBox.className='alert err';alertBox.textContent='Terjadi kesalahan pada server.';}
   };
-  xhr.onerror=()=>{btn.disabled=false;btn.textContent='Kumpulkan Tugas Sekarang';alertBox.className='alert err';alertBox.textContent='Koneksi ke server InksLab terputus.';};
+  xhr.onerror=()=>{btn.disabled=false;lbl.textContent='Kumpulkan Tugas Sekarang';alertBox.className='alert err';alertBox.textContent='Koneksi ke server InksLab terputus.';};
   xhr.send(fd);
+}
+
+const confirmModal = document.getElementById('confirmModal');
+let pendingUpload = null;
+confirmModal.addEventListener('close', () => {
+  const rv = confirmModal.returnValue;
+  confirmModal.returnValue = '';
+  if (rv === 'confirm' && pendingUpload) {
+    const p = pendingUpload;
+    pendingUpload = null;
+    performUpload(p.nama, p.kelas, p.catatan, p.file);
+  } else {
+    pendingUpload = null;
+  }
+});
+
+document.getElementById('uploadForm').addEventListener('submit',e=>{
+  e.preventDefault();
+  const namaVal=document.getElementById('nama').value.trim();
+  const kelasVal=document.getElementById('kelas').value.trim();
+  const catatanVal=document.getElementById('catatan').value.trim();
+  const fileObj=selectedFile||(fi.files&&fi.files.length?fi.files[0]:null);
+  if(!namaVal){alertBox.className='alert err';alertBox.textContent='Harap isi Nama Lengkap Siswa terlebih dahulu.';return;}
+  if(!kelasVal){alertBox.className='alert err';alertBox.textContent='Harap pilih Kelas terlebih dahulu.';return;}
+  if(!fileObj){alertBox.className='alert err';alertBox.textContent='Harap pilih atau tarik file tugas yang akan diunggah.';return;}
+  if(fileObj.size===0){alertBox.className='alert err';alertBox.textContent='File yang dipilih kosong (0 byte).';return;}
+  pendingUpload={nama:namaVal,kelas:kelasVal,catatan:catatanVal,file:fileObj};
+  document.getElementById('cmInfo').innerHTML=`<div><strong>Nama:</strong> ${esc(namaVal)}</div><div><strong>Kelas:</strong> ${esc(kelasVal)}</div><div><strong>File:</strong> ${esc(fileObj.name)} (${fmtSize(fileObj.size)})</div>`;
+  confirmModal.showModal();
 });
 
 loadInfo();
@@ -2383,7 +2491,7 @@ button,.btn,.tab{transition:all .22s cubic-bezier(.22,1,.36,1)!important}button:
     <label class="ps-lbl">Atau Instalasi Otomatis 0-Klik (Tekan Win + R lalu tempel perintah ini):</label>
     <div class="ps-row">
       <input class="ps-in" id="psCmd" readonly value='{{PS_CMD}}'>
-      <button class="btn-cp" type="button" id="cpBtn">Salin</button>
+      <button class="btn-cp" type="button" id="cpBtn" style="display:inline-flex;align-items:center;gap:6px"><svg width="14" height="14" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2.2"><rect x="9" y="9" width="13" height="13" rx="2"/><path d="M5 15H4a2 2 0 0 1-2-2V4a2 2 0 0 1 2-2h9a2 2 0 0 1 2 2v1"/></svg><span id="cpLbl">Salin</span></button>
     </div>
   </div>
   <div class="foot">Butuh unggah tugas atau unduh materi? <a href="/">Buka Portal Tugas</a></div>
@@ -2394,8 +2502,8 @@ document.getElementById('cpBtn').addEventListener('click', () => {
   const inp = document.getElementById('psCmd');
   inp.select();
   try { navigator.clipboard.writeText(inp.value); } catch { document.execCommand('copy'); }
-  document.getElementById('cpBtn').textContent = 'Tersalin';
-  setTimeout(() => document.getElementById('cpBtn').textContent = 'Salin', 1800);
+  document.getElementById('cpLbl').textContent = 'Tersalin';
+  setTimeout(() => document.getElementById('cpLbl').textContent = 'Salin', 1800);
 });
 setTimeout(() => { window.location.href = '/download/installer'; }, 900);
 </script>
@@ -2519,7 +2627,7 @@ button,.btn,.tab{transition:all .22s cubic-bezier(.22,1,.36,1)!important}button:
     <div class="err-msg" id="loginErr"></div>
     <form id="loginForm">
       <input class="in" type="password" id="pwInput" placeholder="Password Admin" required autocomplete="current-password">
-      <button class="btn btn-p" type="submit">Masuk Aman</button>
+      <button class="btn btn-p" type="submit"><svg width="15" height="15" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2.2"><path d="M15 3h4a2 2 0 0 1 2 2v14a2 2 0 0 1-2 2h-4"/><polyline points="10 17 15 12 10 7"/><line x1="15" y1="12" x2="3" y2="12"/></svg><span>Masuk Aman</span></button>
     </form>
   </div>
 
@@ -2532,9 +2640,9 @@ button,.btn,.tab{transition:all .22s cubic-bezier(.22,1,.36,1)!important}button:
     </div>
 
     <div class="tabs">
-      <button class="tab active" data-t="pcs">Perangkat</button>
-      <button class="tab" data-t="ctrl">Kendali Cepat</button>
-      <button class="tab" data-t="act">Riwayat Klien</button>
+      <button class="tab active" data-t="pcs"><svg width="14" height="14" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2.2"><rect x="2" y="3" width="20" height="14" rx="2"/><line x1="8" y1="21" x2="16" y2="21"/><line x1="12" y1="17" x2="12" y2="21"/></svg><span>Perangkat</span></button>
+      <button class="tab" data-t="ctrl"><svg width="14" height="14" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2.2"><polygon points="13 2 3 14 12 14 11 22 21 10 12 10 13 2"/></svg><span>Kendali Cepat</span></button>
+      <button class="tab" data-t="act"><svg width="14" height="14" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2.2"><circle cx="12" cy="12" r="10"/><polyline points="12 6 12 12 16 14"/></svg><span>Riwayat Klien</span></button>
     </div>
 
     <div id="tabPcs" class="card">
@@ -2551,19 +2659,19 @@ button,.btn,.tab{transition:all .22s cubic-bezier(.22,1,.36,1)!important}button:
         <div class="cselect-menu" id="targetMenu"></div>
       </div>
       <div class="act-grid" style="margin-bottom:12px">
-        <button class="btn btn-s" onclick="sendCmd('LOCK','')">Kunci Layar</button>
-        <button class="btn btn-ok" onclick="sendCmd('UNLOCK','')">Buka Layar</button>
-        <button class="btn btn-s" onclick="sendCmd('RESTART','')">Restart PC</button>
-        <button class="btn btn-d" onclick="sendCmd('SHUTDOWN','')">Matikan PC</button>
-        <button class="btn btn-s" onclick="sendCmd('SLEEP','')">Tidurkan (Sleep)</button>
-        <button class="btn btn-s" onclick="sendCmd('UPDATE','')">Update Agent (OTA)</button>
+        <button class="btn btn-s" onclick="sendCmd('LOCK','')"><svg width="14" height="14" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2.2"><rect x="3" y="11" width="18" height="11" rx="2"/><path d="M7 11V7a5 5 0 0 1 10 0v4"/></svg><span>Kunci Layar</span></button>
+        <button class="btn btn-ok" onclick="sendCmd('UNLOCK','')"><svg width="14" height="14" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2.2"><rect x="3" y="11" width="18" height="11" rx="2"/><path d="M7 11V7a5 5 0 0 1 9.9-1"/></svg><span>Buka Layar</span></button>
+        <button class="btn btn-s" onclick="sendCmd('RESTART','')"><svg width="14" height="14" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2.2"><polyline points="23 4 23 10 17 10"/><path d="M20.49 15a9 9 0 1 1-2.12-9.36L23 10"/></svg><span>Restart PC</span></button>
+        <button class="btn btn-d" onclick="sendCmd('SHUTDOWN','')"><svg width="14" height="14" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2.2"><path d="M18.36 6.64a9 9 0 1 1-12.73 0"/><line x1="12" y1="2" x2="12" y2="12"/></svg><span>Matikan PC</span></button>
+        <button class="btn btn-s" onclick="sendCmd('SLEEP','')"><svg width="14" height="14" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2.2"><path d="M21 12.79A9 9 0 1 1 11.21 3 7 7 0 0 0 21 12.79z"/></svg><span>Tidurkan (Sleep)</span></button>
+        <button class="btn btn-s" onclick="sendCmd('UPDATE','')"><svg width="14" height="14" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2.2"><path d="M21 15v4a2 2 0 0 1-2 2H5a2 2 0 0 1-2-2v-4"/><polyline points="7 10 12 15 17 10"/><line x1="12" y1="15" x2="12" y2="3"/></svg><span>Update Agent</span></button>
       </div>
       <input class="in" id="msgIn" placeholder="Tulis pesan siaran / URL / nama aplikasi (.exe)...">
       <div class="act-grid">
-        <button class="btn btn-p" onclick="sendInput('MSG')">Kirim Pesan</button>
-        <button class="btn btn-s" onclick="sendInput('URL')">Buka URL</button>
-        <button class="btn btn-d" onclick="sendInput('KILLAPP')">Tutup Aplikasi</button>
-        <button class="btn btn-ok" onclick="sendInput('RUNAPP')">Jalankan Aplikasi</button>
+        <button class="btn btn-p" onclick="sendInput('MSG')"><svg width="14" height="14" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2.2"><line x1="22" y1="2" x2="11" y2="13"/><polygon points="22 2 15 22 11 13 2 9 22 2"/></svg><span>Kirim Pesan</span></button>
+        <button class="btn btn-s" onclick="sendInput('URL')"><svg width="14" height="14" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2.2"><circle cx="12" cy="12" r="10"/><line x1="2" y1="12" x2="22" y2="12"/><path d="M12 2a15.3 15.3 0 0 1 4 10 15.3 15.3 0 0 1-4 10 15.3 15.3 0 0 1-4-10 15.3 15.3 0 0 1 4-10z"/></svg><span>Buka URL</span></button>
+        <button class="btn btn-d" onclick="sendInput('KILLAPP')"><svg width="14" height="14" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2.2"><circle cx="12" cy="12" r="10"/><line x1="15" y1="9" x2="9" y2="15"/><line x1="9" y1="9" x2="15" y2="15"/></svg><span>Tutup Aplikasi</span></button>
+        <button class="btn btn-ok" onclick="sendInput('RUNAPP')"><svg width="14" height="14" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2.2"><polygon points="5 3 19 12 5 21 5 3"/></svg><span>Jalankan Aplikasi</span></button>
       </div>
     </div>
 
