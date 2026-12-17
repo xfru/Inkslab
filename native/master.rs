@@ -113,8 +113,69 @@ fn theme_colors(dark: bool) -> ThemeColors {
     }
 }
 
+fn lerp_u8(a: u8, b: u8, t: f32) -> u8 {
+    (a as f32 + (b as f32 - a as f32) * t)
+        .round()
+        .clamp(0.0, 255.0) as u8
+}
+
+fn lerp_color(a: u32, b: u32, t: f32) -> u32 {
+    let tc = t.clamp(0.0, 1.0);
+    if tc <= 0.001 {
+        return a;
+    }
+    if tc >= 0.999 {
+        return b;
+    }
+    let r = lerp_u8((a & 0xFF) as u8, (b & 0xFF) as u8, tc) as u32;
+    let g = lerp_u8(((a >> 8) & 0xFF) as u8, ((b >> 8) & 0xFF) as u8, tc) as u32;
+    let bl = lerp_u8(((a >> 16) & 0xFF) as u8, ((b >> 16) & 0xFF) as u8, tc) as u32;
+    (bl << 16) | (g << 8) | r
+}
+
+fn theme_colors_blend(t: f32) -> ThemeColors {
+    let tc = t.clamp(0.0, 1.0);
+    let l = theme_colors(false);
+    let d = theme_colors(true);
+    if tc <= 0.001 {
+        return l;
+    }
+    if tc >= 0.999 {
+        return d;
+    }
+    ThemeColors {
+        dark: tc >= 0.5,
+        bg: lerp_color(l.bg, d.bg, tc),
+        surface: lerp_color(l.surface, d.surface, tc),
+        surface_alt: lerp_color(l.surface_alt, d.surface_alt, tc),
+        text: lerp_color(l.text, d.text, tc),
+        muted: lerp_color(l.muted, d.muted, tc),
+        line: lerp_color(l.line, d.line, tc),
+        shadow: lerp_color(l.shadow, d.shadow, tc),
+        blue: lerp_color(l.blue, d.blue, tc),
+        blue_hover: lerp_color(l.blue_hover, d.blue_hover, tc),
+        brand_accent: lerp_color(l.brand_accent, d.brand_accent, tc),
+        pale: lerp_color(l.pale, d.pale, tc),
+        green: lerp_color(l.green, d.green, tc),
+        green_bg: lerp_color(l.green_bg, d.green_bg, tc),
+        orange: lerp_color(l.orange, d.orange, tc),
+        orange_bg: lerp_color(l.orange_bg, d.orange_bg, tc),
+        red: lerp_color(l.red, d.red, tc),
+        red_bg: lerp_color(l.red_bg, d.red_bg, tc),
+        gray_bg: lerp_color(l.gray_bg, d.gray_bg, tc),
+    }
+}
+
 fn current_theme() -> ThemeColors {
-    STATE.with(|st| theme_colors(st.borrow().dark_mode))
+    STATE.with(|st| theme_colors_blend(st.borrow().theme_anim))
+}
+
+fn trigger_anim(w: H) {
+    if w != 0 {
+        unsafe {
+            SetTimer(w, 3, 16, 0);
+        }
+    }
 }
 
 #[repr(C)]
@@ -1026,6 +1087,11 @@ struct UiState {
     lab_view_mode: u8,   // 0 = Grid Layar, 1 = Tabel, 2 = Denah Lab
     portal_subtab: u8,   // 0 = Portal Tugas, 1 = Kirim Materi
     settings_subtab: u8, // 0 = Pasang Klien, 1 = Blokir Situs, 2 = Jadwal & Daya, 3 = Sistem & Mobile
+    theme_anim: f32,     // 0.0 = Light -> 1.0 = Dark smooth crossfade
+    page_anim: f32,      // 0.0 -> 1.0 smooth page/tab transition
+    btn_anim: HashMap<i32, f32>,
+    btn_click_id: i32,
+    btn_click_anim: f32,
 }
 
 thread_local! {
@@ -1180,6 +1246,11 @@ thread_local! {
         lab_view_mode: 0,
         portal_subtab: 0,
         settings_subtab: 0,
+        theme_anim: 0.0,
+        page_anim: 1.0,
+        btn_anim: HashMap::new(),
+        btn_click_id: 0,
+        btn_click_anim: 0.0,
     });
 }
 
@@ -2777,7 +2848,18 @@ unsafe fn draw_pill_button(dis: &DrawItemStruct, modal_hover: i32) {
             s.font_micro,
         )
     });
-    let t = theme_colors(dark_mode);
+    let _ = dark_mode;
+    let t = current_theme();
+    let (hover_t, click_t) = STATE.with(|st| {
+        let s = st.borrow();
+        let ht = s.btn_anim.get(&id).copied().unwrap_or(0.0);
+        let ct = if s.btn_click_id == id {
+            s.btn_click_anim
+        } else {
+            0.0
+        };
+        (ht, ct)
+    });
 
     let hovered_id = if modal_hover != 0 {
         modal_hover
@@ -3040,14 +3122,32 @@ unsafe fn draw_pill_button(dis: &DrawItemStruct, modal_hover: i32) {
         }
     };
 
+    let anim_fill = if !is_disabled && hover_t > 0.01 && hover_t < 0.99 {
+        let target_h = match variant {
+            BtnVariant::PrimaryPill => t.blue_hover,
+            BtnVariant::SuccessSoftPill => t.green,
+            BtnVariant::WarningSoftPill => t.orange,
+            BtnVariant::DangerOutlinePill => t.red,
+            _ => t.pale,
+        };
+        lerp_color(fill_col, target_h, hover_t * 0.55)
+    } else {
+        fill_col
+    };
+    let final_fill = if click_t > 0.05 && !is_disabled {
+        lerp_color(anim_fill, t.brand_accent, click_t * 0.22)
+    } else {
+        anim_fill
+    };
+    let press_dy = if is_pressed || click_t > 0.35 { 1 } else { 0 };
     let pill_rc = Rect {
         left: 1,
-        top: 1,
+        top: 1 + press_dy,
         right: w - 1,
         bottom: h - 1,
     };
     let radius = scale(8);
-    draw_rounded_box(mem_dc, pill_rc, radius, fill_col, border_col);
+    draw_rounded_box(mem_dc, pill_rc, radius, final_fill, border_col);
 
     let mut buf = [0u16; 128];
     GetWindowTextW(dis.hwnd_item, buf.as_mut_ptr(), buf.len() as i32);
@@ -3056,26 +3156,7 @@ unsafe fn draw_pill_button(dis: &DrawItemStruct, modal_hover: i32) {
 
     SetBkMode(mem_dc, 1);
     SetTextColor(mem_dc, text_col);
-    let compact_btn = matches!(
-        id,
-        ID_PING_BTN
-            | ID_COPY_IP_BTN
-            | ID_COPY_SPEC_BTN
-            | ID_MSG_BTN
-            | ID_LOCK_BTN
-            | ID_UNLOCK_BTN
-            | ID_URL_BTN
-            | ID_AUTOSYNC_BTN
-            | ID_CLEAN_STALE_BTN
-            | ID_CLASS_MODE_BTN
-    );
-    let chosen_font = if compact_btn {
-        f_micro
-    } else if use_bold_font {
-        f_med
-    } else {
-        f_reg
-    };
+    let chosen_font = if use_bold_font { f_med } else { f_reg };
     SelectObject(mem_dc, chosen_font);
 
     if matches!(variant, BtnVariant::DropdownPill) {
@@ -3112,15 +3193,11 @@ unsafe fn draw_pill_button(dis: &DrawItemStruct, modal_hover: i32) {
         );
         draw_chevron_down(mem_dc, w - scale(12), h / 2 + 1, scale(3), text_col);
     } else if let Some(ico) = button_icon(id) {
-        let ico_x = if w >= scale(110) {
-            scale(17)
-        } else {
-            scale(13)
-        };
-        draw_ui_icon(mem_dc, ico, ico_x, h / 2, text_col);
+        let ico_x = scale(13);
+        draw_ui_icon(mem_dc, ico, ico_x, h / 2 + press_dy, text_col);
         let mut text_rc = Rect {
-            left: ico_x + scale(10),
-            top: if is_pressed { 1 } else { 0 },
+            left: ico_x + scale(9),
+            top: press_dy,
             right: w - scale(6),
             bottom: h,
         };
@@ -3134,7 +3211,7 @@ unsafe fn draw_pill_button(dis: &DrawItemStruct, modal_hover: i32) {
     } else {
         let mut text_rc = Rect {
             left: scale(6),
-            top: if is_pressed { 1 } else { 0 },
+            top: press_dy,
             right: w - scale(6),
             bottom: h,
         };
@@ -7340,7 +7417,9 @@ fn paint_dashboard(w: H) {
             )
         });
 
-        let t = theme_colors(dark_mode);
+        let _ = dark_mode;
+        let t = current_theme();
+        let page_anim = STATE.with(|st| st.borrow().page_anim);
         let bg_br = CreateSolidBrush(t.bg);
         FillRect(mem_dc, &rc, bg_br);
         DeleteObject(bg_br);
@@ -7366,6 +7445,22 @@ fn paint_dashboard(w: H) {
             FillRect(mem_dc, &sb_rc, top_br);
         }
         DeleteObject(top_br);
+        if page_anim < 0.99 {
+            let ease = 1.0 - (1.0 - page_anim) * (1.0 - page_anim);
+            let bar_w = ((cw as f32) * ease) as i32;
+            let acc_br = CreateSolidBrush(t.green);
+            FillRect(
+                mem_dc,
+                &Rect {
+                    left: 0,
+                    top: m.topbar.bottom - scale(2),
+                    right: bar_w,
+                    bottom: m.topbar.bottom,
+                },
+                acc_br,
+            );
+            DeleteObject(acc_br);
+        }
 
         // Brand Logo: Monochrome Black Emblem with White "IL" + Green Dot + "InksLab" / "by Inkscod"
         let pad = scale(22);
@@ -7480,7 +7575,7 @@ fn paint_dashboard(w: H) {
         let mut r_pt = Rect {
             left: m.page_hdr.left,
             top: m.page_hdr.top,
-            right: m.page_hdr.right - scale(300),
+            right: m.page_hdr.right - scale(172),
             bottom: m.page_hdr.top + scale(26),
         };
         DrawTextW(
@@ -7496,7 +7591,7 @@ fn paint_dashboard(w: H) {
         let mut r_ps = Rect {
             left: m.page_hdr.left,
             top: m.page_hdr.top + scale(26),
-            right: m.page_hdr.right - scale(300),
+            right: m.page_hdr.right - scale(172),
             bottom: m.page_hdr.bottom,
         };
         DrawTextW(
@@ -13701,6 +13796,37 @@ fn command(w: H, id: i32, notify_code: usize) {
     if STATE.with(|st| st.borrow().suppress_events) {
         return;
     }
+    if notify_code == 0 && is_pill_button_id(id) {
+        STATE.with(|st| {
+            let mut s = st.borrow_mut();
+            s.btn_click_id = id;
+            s.btn_click_anim = 1.0;
+            if matches!(
+                id,
+                ID_NAV_DASH
+                    | ID_NAV_DEVICES
+                    | ID_NAV_CONTROL
+                    | ID_NAV_PORTAL
+                    | ID_NAV_SYSTEM
+                    | ID_NAV_HISTORY
+                    | ID_CAT_LAB
+                    | ID_CAT_AKTIV
+                    | ID_CAT_SISTEM
+                    | ID_LAB_VIEW_GRID
+                    | ID_LAB_VIEW_TABLE
+                    | ID_LAB_VIEW_MAP
+                    | ID_PORTAL_SUB_TUGAS
+                    | ID_PORTAL_SUB_MATERI
+                    | ID_SET_SUB_INSTALL
+                    | ID_SET_SUB_BLOCK
+                    | ID_SET_SUB_SCHED
+                    | ID_SET_SUB_SYS
+            ) {
+                s.page_anim = 0.0;
+            }
+        });
+        trigger_anim(w);
+    }
 
     if id == 1 && notify_code == 0 {
         let focus = unsafe { GetFocus() };
@@ -14876,9 +15002,9 @@ fn layout(w: H) {
     let pill_h = scale(34);
     let pill_y = toolbar_card.top + (tb_h - pill_h) / 2;
 
-    // Ruang Lab (Page 1): Main Left Canvas + Right Inspector Panel (296px)
-    let insp_w = scale(296);
-    let lab_main_right = (pad + inner_w - insp_w - gap).max(pad + scale(360));
+    // Ruang Lab (Page 1): Main Left Canvas + Right Inspector Panel (326px, zero clipping)
+    let insp_w = scale(326);
+    let lab_main_right = (pad + inner_w - insp_w - gap).max(pad + scale(380));
     let lab_inspector_card = Rect {
         left: lab_main_right + gap,
         top: toolbar_card.bottom + gap,
@@ -15133,9 +15259,9 @@ fn layout(w: H) {
     // --- PAGE 1: RUANG LAB (Unified Grid / Tabel / Denah + Right Inspector Panel) ---
     let mut lx = toolbar_card.left + scale(12);
     for (vid, vw) in [
-        (ID_LAB_VIEW_GRID, scale(106)),
-        (ID_LAB_VIEW_TABLE, scale(86)),
-        (ID_LAB_VIEW_MAP, scale(108)),
+        (ID_LAB_VIEW_GRID, scale(88)),
+        (ID_LAB_VIEW_TABLE, scale(84)),
+        (ID_LAB_VIEW_MAP, scale(90)),
     ] {
         show_mv(vid, page == 1, lx, pill_y, vw, pill_h);
         lx += vw + scale(6);
@@ -15143,27 +15269,27 @@ fn layout(w: H) {
     show_mv(
         ID_MON_SNAP_ALL_BTN,
         page == 1 && lab_view != 1,
-        lx + scale(6),
+        lx + scale(4),
         pill_y,
-        scale(126),
+        scale(106),
         pill_h,
     );
     show_mv(
         ID_REFRESH_BTN,
         page == 1 && lab_view == 1,
-        lx + scale(6),
+        lx + scale(4),
         pill_y,
-        scale(102),
+        scale(104),
         pill_h,
     );
 
-    // Right side of Ruang Lab Toolbar: 1-Click Class Actions
+    // Right side of Ruang Lab Toolbar: 1-Click Class Actions (spacious, never clipped)
     let mut rx = toolbar_card.right - scale(12);
     for (cid, cw_b) in [
         (ID_WEB_BLOCK_BTN, scale(114)),
-        (ID_LAB_UNLOCK_ALL, scale(112)),
-        (ID_LAB_LOCK_ALL, scale(114)),
-        (ID_BROADCAST_BTN, scale(128)),
+        (ID_LAB_UNLOCK_ALL, scale(104)),
+        (ID_LAB_LOCK_ALL, scale(108)),
+        (ID_BROADCAST_BTN, scale(122)),
     ] {
         rx -= cw_b;
         show_mv(cid, page == 1, rx, pill_y, cw_b, pill_h);
@@ -15818,6 +15944,7 @@ unsafe extern "system" fn proc(w: H, m: u32, a: usize, b: H) -> H {
                     let prev = STATE.with(|st| st.borrow().hovered_btn);
                     if prev != next {
                         STATE.with(|st| st.borrow_mut().hovered_btn = next);
+                        trigger_anim(w);
                         if prev != 0 {
                             InvalidateRect(GetDlgItem(w, prev), 0, 0);
                         }
@@ -15825,6 +15952,86 @@ unsafe extern "system" fn proc(w: H, m: u32, a: usize, b: H) -> H {
                             InvalidateRect(GetDlgItem(w, next), 0, 0);
                         }
                     }
+                }
+            } else if a == 3 {
+                // Smooth 60fps UI Animation Engine (Dark/Light crossfade, Hover, Click, Page/Tab glide)
+                let (keep_going, repaint_main, dirty_btns) = STATE.with(|st| {
+                    let mut s = st.borrow_mut();
+                    let mut active = false;
+                    let mut main_dirty = false;
+                    let mut btns = Vec::new();
+
+                    let target_theme = if s.dark_mode { 1.0f32 } else { 0.0f32 };
+                    if (s.theme_anim - target_theme).abs() > 0.015 {
+                        s.theme_anim += (target_theme - s.theme_anim) * 0.24;
+                        active = true;
+                        main_dirty = true;
+                    } else if (s.theme_anim - target_theme).abs() > 0.0 {
+                        s.theme_anim = target_theme;
+                        main_dirty = true;
+                    }
+
+                    if s.page_anim < 0.995 {
+                        s.page_anim = (s.page_anim + 0.14).min(1.0);
+                        active = true;
+                        main_dirty = true;
+                    }
+
+                    if s.btn_click_anim > 0.01 {
+                        s.btn_click_anim = (s.btn_click_anim - 0.16).max(0.0);
+                        if s.btn_click_id != 0 {
+                            btns.push(s.btn_click_id);
+                        }
+                        if s.btn_click_anim > 0.01 {
+                            active = true;
+                        }
+                    }
+
+                    let hov = s.hovered_btn;
+                    if hov != 0 {
+                        s.btn_anim.entry(hov).or_insert(0.0);
+                    }
+                    let keys: Vec<i32> = s.btn_anim.keys().copied().collect();
+                    for k in keys {
+                        let target = if k == hov { 1.0f32 } else { 0.0f32 };
+                        if let Some(v) = s.btn_anim.get_mut(&k) {
+                            if (*v - target).abs() > 0.02 {
+                                *v += (target - *v) * 0.28;
+                                btns.push(k);
+                                active = true;
+                            } else {
+                                *v = target;
+                                btns.push(k);
+                                if target == 0.0 {
+                                    s.btn_anim.remove(&k);
+                                }
+                            }
+                        }
+                    }
+                    (active, main_dirty, btns)
+                });
+                if repaint_main {
+                    InvalidateRect(w, 0, 0);
+                    for cid in [
+                        ID_SIDEBAR_CANVAS,
+                        ID_TABLE_CANVAS,
+                        ID_MONITOR_GRID,
+                        ID_HIST_CANVAS,
+                    ] {
+                        let ch = GetDlgItem(w, cid);
+                        if ch != 0 {
+                            InvalidateRect(ch, 0, 0);
+                        }
+                    }
+                }
+                for bid in dirty_btns {
+                    let bh = GetDlgItem(w, bid);
+                    if bh != 0 {
+                        InvalidateRect(bh, 0, 0);
+                    }
+                }
+                if !keep_going {
+                    KillTimer(w, 3);
                 }
             } else if a == 1 {
                 let (do_refresh, new_lbl) = STATE.with(|st| {
@@ -15958,33 +16165,43 @@ fn resolve_design_font_family(dpi: i32) -> String {
         if hdc == 0 {
             return "Segoe UI".into();
         }
-        let test_font = CreateFontW(
-            -MulDiv(10, dpi, 72),
-            0,
-            0,
-            0,
-            400,
-            0,
-            0,
-            0,
-            1,
-            0,
-            0,
-            5,
-            0,
-            wide("Poppins").as_ptr(),
-        );
-        let old = SelectObject(hdc, test_font);
-        let mut face_buf = [0u16; 64];
-        GetTextFaceW(hdc, face_buf.len() as i32, face_buf.as_mut_ptr());
-        SelectObject(hdc, old);
-        DeleteObject(test_font);
-        ReleaseDC(0, hdc);
-        if text(&face_buf).to_ascii_lowercase().contains("poppins") {
-            "Poppins".into()
-        } else {
-            "Segoe UI".into()
+        let candidates = [
+            "Plus Jakarta Sans",
+            "Jakarta Plus Sans",
+            "Segoe UI Variable Text",
+            "Poppins",
+        ];
+        for fam in candidates {
+            let test_font = CreateFontW(
+                -MulDiv(10, dpi, 72),
+                0,
+                0,
+                0,
+                400,
+                0,
+                0,
+                0,
+                1,
+                0,
+                0,
+                5,
+                0,
+                wide(fam).as_ptr(),
+            );
+            let old = SelectObject(hdc, test_font);
+            let mut face_buf = [0u16; 64];
+            GetTextFaceW(hdc, face_buf.len() as i32, face_buf.as_mut_ptr());
+            SelectObject(hdc, old);
+            DeleteObject(test_font);
+            let got = text(&face_buf).to_ascii_lowercase();
+            let want = fam.to_ascii_lowercase();
+            if got.contains(&want) || (want.contains("jakarta") && got.contains("jakarta")) {
+                ReleaseDC(0, hdc);
+                return fam.into();
+            }
         }
+        ReleaseDC(0, hdc);
+        "Segoe UI".into()
     }
 }
 
@@ -16364,8 +16581,8 @@ fn main() {
             name: main_cls.as_ptr(),
         });
 
-        let win_w = scale(1240);
-        let win_h = scale(800);
+        let win_w = scale(1340);
+        let win_h = scale(820);
         let win_x = ((GetSystemMetrics(0) - win_w) / 2).max(0);
         let win_y = ((GetSystemMetrics(1) - win_h) / 2).max(0);
 
@@ -16423,31 +16640,31 @@ fn main() {
         add_pill(ID_NAV_PORTAL, "Tugas & Materi");
         add_pill(ID_CAT_AKTIV, "Riwayat");
         add_pill(ID_CAT_SISTEM, "Pengaturan");
-        add_pill(ID_MENU_APP_CTRL, "Kelola App");
+        add_pill(ID_MENU_APP_CTRL, "Aplikasi");
         add_pill(ID_MENU_SCHEDULE, "Atur Jadwal");
-        add_pill(ID_MENU_MOBILE_PWA, "Buka Admin HP");
+        add_pill(ID_MENU_MOBILE_PWA, "Admin HP (PWA)");
         add_pill(ID_MENU_USERS, "Pengguna");
         add_pill(ID_MENU_AUDIT, "Audit Log");
         add_pill(ID_MENU_HW_HIST, "Riwayat HW");
         add_pill(ID_MENU_GUIDE, "Panduan");
         add_pill(ID_MENU_ABOUT, "Tentang");
         add_pill(ID_BROADCAST_BTN, "Siaran HD");
-        add_pill(ID_WEB_BLOCK_BTN, "Blokir Situs");
-        add_pill(ID_MON_MAP_BTN, "Denah Lab");
-        add_pill(ID_LAB_VIEW_GRID, "Grid Layar");
+        add_pill(ID_WEB_BLOCK_BTN, "Blokir Web");
+        add_pill(ID_MON_MAP_BTN, "Denah");
+        add_pill(ID_LAB_VIEW_GRID, "Grid");
         add_pill(ID_LAB_VIEW_TABLE, "Tabel");
-        add_pill(ID_LAB_VIEW_MAP, "Denah Lab");
-        add_pill(ID_LAB_LOCK_ALL, "Kunci Semua");
-        add_pill(ID_LAB_UNLOCK_ALL, "Buka Semua");
+        add_pill(ID_LAB_VIEW_MAP, "Denah");
+        add_pill(ID_LAB_LOCK_ALL, "Kunci All");
+        add_pill(ID_LAB_UNLOCK_ALL, "Buka All");
         add_pill(ID_PORTAL_SUB_TUGAS, "Portal Tugas");
         add_pill(ID_PORTAL_SUB_MATERI, "Kirim Materi");
-        add_pill(ID_INL_PORTAL_SAVE, "Simpan & Terapkan");
+        add_pill(ID_INL_PORTAL_SAVE, "Simpan Portal");
         add_pill(ID_SET_SUB_INSTALL, "Pasang Klien");
         add_pill(ID_SET_SUB_BLOCK, "Blokir Situs");
         add_pill(ID_SET_SUB_SCHED, "Jadwal & Daya");
-        add_pill(ID_SET_SUB_SYS, "Sistem & Mobile");
-        add_pill(ID_SET_COPY_INSTALL, "Salin Link Pasang");
-        add_pill(ID_INL_BLOCK_ON, "Aktifkan Blokir Semua PC");
+        add_pill(ID_SET_SUB_SYS, "Sistem & HP");
+        add_pill(ID_SET_COPY_INSTALL, "Salin Link");
+        add_pill(ID_INL_BLOCK_ON, "Aktifkan Blokir");
         add_pill(ID_INL_BLOCK_OFF, "Buka Semua Situs");
         let ed_pdom = add(
             "EDIT",
@@ -16595,22 +16812,22 @@ fn main() {
         add("InksLabHistCanvas", ID_HIST_CANVAS, "", WS_TABSTOP, 0);
         add("InksLabSidebarCanvas", ID_SIDEBAR_CANVAS, "", WS_TABSTOP, 0);
         add_pill(ID_NAV_MONITOR, "Mode Grid");
-        add_pill(ID_MON_SNAP_ALL_BTN, "Segarkan Layar");
-        add_pill(ID_REMOTE_BTN, "Tampil Layar");
+        add_pill(ID_MON_SNAP_ALL_BTN, "Segarkan");
+        add_pill(ID_REMOTE_BTN, "Remote & Layar");
 
         // Inspector Quick Control & Diagnostic Tools
-        add_pill(ID_MSG_BTN, "Kirim Pesan");
-        add_pill(ID_LOCK_BTN, "Kunci Layar");
-        add_pill(ID_UNLOCK_BTN, "Buka Layar");
+        add_pill(ID_MSG_BTN, "Pesan");
+        add_pill(ID_LOCK_BTN, "Kunci");
+        add_pill(ID_UNLOCK_BTN, "Buka");
         add_pill(ID_URL_BTN, "Buka URL");
         add_pill(ID_PING_BTN, "Tes Ping");
         add_pill(ID_COPY_IP_BTN, "Salin IP");
         add_pill(ID_COPY_SPEC_BTN, "Salin Spek");
 
         // Bottom Power & Data Actions
-        add_pill(ID_WAKE_BTN, "Nyalakan (WoL)");
-        add_pill(ID_RESTART_BTN, "Restart PC");
-        add_pill(ID_SHUTDOWN_BTN, "Matikan PC");
+        add_pill(ID_WAKE_BTN, "Nyalakan");
+        add_pill(ID_RESTART_BTN, "Restart");
+        add_pill(ID_SHUTDOWN_BTN, "Matikan");
         add_pill(ID_ABORT_BTN, "Batal Mati");
         add_pill(ID_WAKE_ALL_BTN, "WoL Semua");
         add_pill(ID_SHUT_ALL_BTN, "Matikan Lab");

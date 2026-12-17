@@ -1,4 +1,4 @@
-use crate::common::*;
+﻿use crate::common::*;
 use crate::lan_server::LanHub;
 use std::{
     collections::HashMap,
@@ -912,7 +912,7 @@ fn handle_http_connection(mut stream: TcpStream, hub: Arc<Mutex<PortalHub>>) {
 <html lang="id"><head><meta charset="utf-8"><meta name="viewport" content="width=device-width,initial-scale=1">
 <title>Siaran Layar HD · InksLab by Inkscod</title>
 <style>
-*{box-sizing:border-box;margin:0;padding:0;font-family:system-ui,-apple-system,Segoe UI,sans-serif}
+*{box-sizing:border-box;margin:0;padding:0;font-family:'Plus Jakarta Sans',system-ui,-apple-system,Segoe UI,sans-serif}
 body{background:#09090b;color:#fafafa;height:100vh;display:flex;flex-direction:column;overflow:hidden}
 header{height:48px;background:#141417;border-bottom:1px solid #27272a;padding:0 18px;display:flex;align-items:center;justify-content:space-between}
 .brand{display:flex;align-items:center;gap:10px;font-weight:700;font-size:14px}
@@ -922,7 +922,7 @@ header{height:48px;background:#141417;border-bottom:1px solid #27272a;padding:0 
 main{flex:1;display:flex;align-items:center;justify-content:center;padding:12px;position:relative}
 canvas{max-width:100%;max-height:100%;background:#111113;border-radius:8px;box-shadow:0 12px 36px rgba(0,0,0,.5)}
 #msg{position:absolute;color:#a1a1aa;font-size:14px}
-</style></head><body>
+button,.btn,.tab{transition:all .22s cubic-bezier(.22,1,.36,1)!important}button:active,.btn:active,.tab:active{transform:scale(.97)!important}body,.card,.panel{transition:background-color .28s ease,color .28s ease,border-color .28s ease!important}</style></head><body>
 <header>
   <div class="brand"><span class="dot"></span> InksLab · Siaran Layar Guru HD (1280×720)</div>
   <div id="st" class="pill">Menghubungkan...</div>
@@ -1845,7 +1845,7 @@ const PORTAL_HTML: &str = r##"<!DOCTYPE html>
   input, button, textarea { appearance: none; -webkit-appearance: none; outline: none; font-family: inherit; }
   input:focus-visible, button:focus-visible { box-shadow: 0 0 0 2px rgba(83,125,248,.35); }
   body {
-    font-family: 'Poppins', 'Segoe UI', system-ui, -apple-system, sans-serif;
+    font-family: 'Plus Jakarta Sans', 'Segoe UI', system-ui, -apple-system, sans-serif;
     background: var(--bg);
     color: var(--text);
     min-height: 100vh;
@@ -2030,7 +2030,7 @@ const PORTAL_HTML: &str = r##"<!DOCTYPE html>
     transition: .16s; border: none;
   }
   .btn-dl:hover { background: var(--primary-hover); }
-</style>
+button,.btn,.tab{transition:all .22s cubic-bezier(.22,1,.36,1)!important}button:active,.btn:active,.tab:active{transform:scale(.97)!important}body,.card,.panel{transition:background-color .28s ease,color .28s ease,border-color .28s ease!important}</style>
 </head>
 <body>
 <div class="wrap">
@@ -2365,7 +2365,7 @@ const INSTALL_HTML: &str = r##"<!DOCTYPE html>
   }
   *{box-sizing:border-box;margin:0;padding:0;}
   body{
-    font-family:'Poppins','Segoe UI',system-ui,sans-serif;
+    font-family:'Plus Jakarta Sans','Segoe UI',system-ui,sans-serif;
     background:var(--bg);color:var(--text);min-height:100vh;
     display:flex;align-items:center;justify-content:center;padding:24px;
   }
@@ -2405,7 +2405,7 @@ const INSTALL_HTML: &str = r##"<!DOCTYPE html>
   .btn-cp:hover{background:var(--primary);color:#fff;}
   .foot{margin-top:18px;text-align:center;font-size:12px;color:var(--slate);}
   .foot a{color:var(--primary);text-decoration:none;font-weight:600;}
-</style>
+button,.btn,.tab{transition:all .22s cubic-bezier(.22,1,.36,1)!important}button:active,.btn:active,.tab:active{transform:scale(.97)!important}body,.card,.panel{transition:background-color .28s ease,color .28s ease,border-color .28s ease!important}</style>
 </head>
 <body>
 <div class="box">
@@ -2505,7 +2505,7 @@ const ADMIN_PWA_HTML: &str = r##"<!DOCTYPE html>
   *{box-sizing:border-box;margin:0;padding:0;-webkit-tap-highlight-color:transparent;}
   input,button,textarea{appearance:none;-webkit-appearance:none;outline:none;font-family:inherit;}
   input:focus-visible,button:focus-visible{box-shadow:0 0 0 2px rgba(83,125,248,.35);}
-  body{font-family:'Poppins','Segoe UI',system-ui,sans-serif;background:var(--bg);color:var(--text);min-height:100vh;padding:14px 14px 36px;}
+  body{font-family:'Plus Jakarta Sans','Segoe UI',system-ui,sans-serif;background:var(--bg);color:var(--text);min-height:100vh;padding:14px 14px 36px;}
   .wrap{max-width:780px;margin:0 auto;}
   .topbar{display:flex;align-items:center;justify-content:space-between;gap:10px;background:var(--card);border-radius:var(--r-card);padding:12px 16px;margin-bottom:14px;}
   .brand{display:flex;align-items:center;gap:10px;}
@@ -2548,7 +2548,7 @@ const ADMIN_PWA_HTML: &str = r##"<!DOCTYPE html>
   .cselect-opt:hover,.cselect-opt.active{background:var(--pale);color:var(--primary);font-weight:600;}
   .toast{position:fixed;bottom:18px;left:50%;transform:translateX(-50%);background:var(--text);color:var(--card);padding:10px 16px;border-radius:var(--r-ctrl);font-size:12.5px;font-weight:600;display:none;z-index:50;}
   .err-msg{background:var(--err-bg);color:var(--err-fg);padding:10px 12px;border-radius:var(--r-ctrl);font-size:12.5px;margin-bottom:10px;display:none;}
-</style>
+button,.btn,.tab{transition:all .22s cubic-bezier(.22,1,.36,1)!important}button:active,.btn:active,.tab:active{transform:scale(.97)!important}body,.card,.panel{transition:background-color .28s ease,color .28s ease,border-color .28s ease!important}</style>
 </head>
 <body>
 <div class="wrap">
