@@ -1630,32 +1630,77 @@ unsafe extern "system" fn bcast_wnd_proc(w: isize, m: u32, a: usize, b: isize) -
     }
 }
 
+fn parse_bcast_candidates(payload: &str) -> Vec<String> {
+    let trimmed = payload.trim();
+    if let Some((ips_part, port_part)) = trimmed.split_once('|') {
+        let port = port_part.trim();
+        let mut out = Vec::new();
+        for ip in ips_part.split(',') {
+            let ip_c = ip.trim();
+            if !ip_c.is_empty() {
+                out.push(format!("{ip_c}:{port}"));
+            }
+        }
+        if !out.is_empty() {
+            return out;
+        }
+    }
+    if !trimmed.is_empty() {
+        vec![trimmed.to_string()]
+    } else {
+        Vec::new()
+    }
+}
+
 fn show_broadcast_viewer(host_port: &str) {
     if BCAST_ACTIVE.swap(true, Ordering::SeqCst) {
         return;
     }
-    let hp_fetch = host_port.trim().to_string();
+    let candidates = parse_bcast_candidates(host_port);
     thread::spawn(move || {
+        let mut locked_host: Option<String> = None;
         while BCAST_ACTIVE.load(Ordering::Relaxed) {
-            match fetch_broadcast_frame_http(&hp_fetch) {
-                Ok(Some(frame)) => {
-                    if let Ok(mut g) = bcast_store().lock() {
-                        *g = Some(frame);
-                    }
-                    let hw = BCAST_HWND.load(Ordering::Relaxed);
-                    if hw != 0 {
-                        unsafe {
-                            InvalidateRect(hw, 0, 0);
+            let mut got_frame = None;
+            let mut stopped = false;
+            if let Some(ref hp) = locked_host {
+                match fetch_broadcast_frame_http(hp) {
+                    Ok(Some(f)) => got_frame = Some(f),
+                    Ok(None) => locked_host = None,
+                    Err(()) => stopped = true,
+                }
+            }
+            if !stopped && got_frame.is_none() {
+                for hp in &candidates {
+                    match fetch_broadcast_frame_http(hp) {
+                        Ok(Some(f)) => {
+                            locked_host = Some(hp.clone());
+                            got_frame = Some(f);
+                            break;
+                        }
+                        Ok(None) => {}
+                        Err(()) => {
+                            stopped = true;
+                            break;
                         }
                     }
                 }
-                Ok(None) => {}
-                Err(()) => {
-                    stop_broadcast_viewer();
-                    break;
+            }
+            if stopped {
+                stop_broadcast_viewer();
+                break;
+            }
+            if let Some(frame) = got_frame {
+                if let Ok(mut g) = bcast_store().lock() {
+                    *g = Some(frame);
+                }
+                let hw = BCAST_HWND.load(Ordering::Relaxed);
+                if hw != 0 {
+                    unsafe {
+                        InvalidateRect(hw, 0, 0);
+                    }
                 }
             }
-            thread::sleep(Duration::from_millis(220));
+            thread::sleep(Duration::from_millis(200));
         }
     });
 

@@ -253,6 +253,11 @@ extern "system" {
     fn SetWindowRgn(w: H, hrgn: H, redraw: i32) -> i32;
     fn GetSystemMetrics(index: i32) -> i32;
     fn GetWindowRect(w: H, rect: *mut Rect) -> i32;
+    fn IsWindow(w: H) -> i32;
+    fn IsWindowVisible(w: H) -> i32;
+    fn IsIconic(w: H) -> i32;
+    fn EnumWindows(cb: unsafe extern "system" fn(H, H) -> i32, lparam: H) -> i32;
+    fn PrintWindow(w: H, hdc: H, flags: u32) -> i32;
     fn GetWindowLongW(w: H, index: i32) -> i32;
     fn SetWindowLongW(w: H, index: i32, new_long: i32) -> i32;
     fn SetWindowPos(w: H, after: H, x: i32, y: i32, cx: i32, cy: i32, flags: u32) -> i32;
@@ -665,6 +670,7 @@ const ID_SET_COPY_INSTALL: i32 = 227;
 const ID_INL_BLOCK_EDIT: i32 = 228;
 const ID_INL_BLOCK_ON: i32 = 229;
 const ID_INL_BLOCK_OFF: i32 = 230;
+const ID_BCAST_SRC_BASE: i32 = 900;
 
 // Remote Screen Viewer Modal Control IDs
 const ID_RM_RDP: i32 = 480;
@@ -1015,6 +1021,7 @@ struct UiState {
     seating_pos: std::collections::HashMap<String, (i32, i32)>,
     map_drag: Option<(String, i32, i32, i32, i32, bool)>,
     broadcast_stop: Option<Arc<std::sync::atomic::AtomicBool>>,
+    broadcast_sources: Vec<(String, H)>,
     blocked_domains: String,
     lab_view_mode: u8,   // 0 = Grid Layar, 1 = Tabel, 2 = Denah Lab
     portal_subtab: u8,   // 0 = Portal Tugas, 1 = Kirim Materi
@@ -1168,6 +1175,7 @@ thread_local! {
         seating_pos: std::collections::HashMap::new(),
         map_drag: None,
         broadcast_stop: None,
+        broadcast_sources: Vec::new(),
         blocked_domains: "youtube.com, tiktok.com, instagram.com, facebook.com, chatgpt.com, poki.com, crazygames.com, roblox.com".to_string(),
         lab_view_mode: 0,
         portal_subtab: 0,
@@ -3183,7 +3191,11 @@ fn open_flyout_menu(w: H, trigger_id: i32, entries: &[(&str, i32)], active_idx: 
 
         let item_h = scale(36);
         let pad_y = scale(8);
-        let pop_w = (trc.right - trc.left).max(scale(224));
+        let pop_w = if trigger_id == ID_BROADCAST_BTN {
+            scale(336)
+        } else {
+            (trc.right - trc.left).max(scale(224))
+        };
         let pop_h = (items.len().min(9) as i32) * item_h + pad_y * 2;
         let scr_w = GetSystemMetrics(0);
         let mut pop_x = trc.left;
@@ -4391,13 +4403,62 @@ fn save_seating_map(map: &std::collections::HashMap<String, (i32, i32)>) {
     let _ = fs::write(seating_map_path(), out);
 }
 
-fn capture_guru_hd_bgr(out_w: u16, out_h: u16) -> Option<Vec<u8>> {
+struct EnumShareCtx {
+    self_hwnd: H,
+    out: Vec<(String, H)>,
+}
+
+unsafe extern "system" fn enum_share_windows_cb(hwnd: H, lparam: H) -> i32 {
+    let ctx = &mut *(lparam as *mut EnumShareCtx);
+    if hwnd == 0 || hwnd == ctx.self_hwnd || IsWindowVisible(hwnd) == 0 || IsIconic(hwnd) != 0 {
+        return 1;
+    }
+    let mut rc = Rect::default();
+    if GetWindowRect(hwnd, &mut rc) == 0 || (rc.right - rc.left) < 160 || (rc.bottom - rc.top) < 100
+    {
+        return 1;
+    }
+    let mut buf = [0u16; 160];
+    let n = GetWindowTextW(hwnd, buf.as_mut_ptr(), buf.len() as i32);
+    if n <= 0 {
+        return 1;
+    }
+    let title = String::from_utf16_lossy(&buf[..n as usize])
+        .trim()
+        .to_string();
+    if title.is_empty()
+        || title == "Program Manager"
+        || title == "Windows Input Experience"
+        || title.starts_with("InksLab")
+    {
+        return 1;
+    }
+    let short: String = if title.chars().count() > 38 {
+        format!("{}...", title.chars().take(36).collect::<String>())
+    } else {
+        title
+    };
+    ctx.out.push((format!("Jendela · {short}"), hwnd));
+    if ctx.out.len() >= 9 {
+        0
+    } else {
+        1
+    }
+}
+
+fn enumerate_share_sources(self_hwnd: H) -> Vec<(String, H)> {
+    let mut ctx = EnumShareCtx {
+        self_hwnd,
+        out: vec![("Layar Penuh (Semua Desktop)".to_string(), 0)],
+    };
     unsafe {
-        let sw = GetSystemMetrics(0);
-        let sh = GetSystemMetrics(1);
-        if sw <= 0 || sh <= 0 {
-            return None;
-        }
+        EnumWindows(enum_share_windows_cb, (&mut ctx as *mut EnumShareCtx) as H);
+    }
+    ctx.out
+}
+
+fn capture_guru_source_hd_bgr(target_hwnd: H, out_w: u16, out_h: u16) -> Option<Vec<u8>> {
+    unsafe {
         let scr_dc = GetDC(0);
         if scr_dc == 0 {
             return None;
@@ -4414,20 +4475,86 @@ fn capture_guru_hd_bgr(out_w: u16, out_h: u16) -> Option<Vec<u8>> {
             return None;
         }
         let old = SelectObject(mem_dc, bmp);
-        SetStretchBltMode(mem_dc, 4); // HALFTONE HD
-        let ok = StretchBlt(
+        let bg_br = CreateSolidBrush(0x0013_1111);
+        FillRect(
             mem_dc,
-            0,
-            0,
-            out_w as i32,
-            out_h as i32,
-            scr_dc,
-            0,
-            0,
-            sw,
-            sh,
-            SRCCOPY,
+            &Rect {
+                left: 0,
+                top: 0,
+                right: out_w as i32,
+                bottom: out_h as i32,
+            },
+            bg_br,
         );
+        DeleteObject(bg_br);
+        SetStretchBltMode(mem_dc, 4); // HALFTONE HD
+
+        let mut ok = 0;
+        if target_hwnd != 0 && IsWindow(target_hwnd) != 0 && IsIconic(target_hwnd) == 0 {
+            let mut wrc = Rect::default();
+            if GetWindowRect(target_hwnd, &mut wrc) != 0 {
+                let ww = (wrc.right - wrc.left).max(1);
+                let wh = (wrc.bottom - wrc.top).max(1);
+                let win_dc = CreateCompatibleDC(scr_dc);
+                let win_bmp = CreateCompatibleBitmap(scr_dc, ww, wh);
+                if win_dc != 0 && win_bmp != 0 {
+                    let old_w = SelectObject(win_dc, win_bmp);
+                    // PW_RENDERFULLCONTENT (2) captures Chrome/Edge/VSCode/Office DWM windows cleanly
+                    let mut pw_ok = PrintWindow(target_hwnd, win_dc, 2);
+                    if pw_ok == 0 {
+                        pw_ok = PrintWindow(target_hwnd, win_dc, 0);
+                    }
+                    if pw_ok == 0 {
+                        pw_ok = BitBlt(win_dc, 0, 0, ww, wh, scr_dc, wrc.left, wrc.top, SRCCOPY);
+                    }
+                    if pw_ok != 0 {
+                        // Preserve aspect ratio centered inside 1280x720 HD
+                        let (dw, dh) =
+                            if (ww as i64) * (out_h as i64) >= (wh as i64) * (out_w as i64) {
+                                let dw = out_w as i32;
+                                let dh = ((wh as i64 * out_w as i64) / ww as i64).max(1) as i32;
+                                (dw, dh)
+                            } else {
+                                let dh = out_h as i32;
+                                let dw = ((ww as i64 * out_h as i64) / wh as i64).max(1) as i32;
+                                (dw, dh)
+                            };
+                        let dx = (out_w as i32 - dw) / 2;
+                        let dy = (out_h as i32 - dh) / 2;
+                        ok = StretchBlt(mem_dc, dx, dy, dw, dh, win_dc, 0, 0, ww, wh, SRCCOPY);
+                    }
+                    SelectObject(win_dc, old_w);
+                }
+                if win_bmp != 0 {
+                    DeleteObject(win_bmp);
+                }
+                if win_dc != 0 {
+                    DeleteDC(win_dc);
+                }
+            }
+        }
+
+        // Full screen (or fallback if chosen window was closed/minimized)
+        if ok == 0 {
+            let sw = GetSystemMetrics(0);
+            let sh = GetSystemMetrics(1);
+            if sw > 0 && sh > 0 {
+                ok = StretchBlt(
+                    mem_dc,
+                    0,
+                    0,
+                    out_w as i32,
+                    out_h as i32,
+                    scr_dc,
+                    0,
+                    0,
+                    sw,
+                    sh,
+                    SRCCOPY,
+                );
+            }
+        }
+
         SelectObject(mem_dc, old);
         let mut buf = vec![0u8; (out_w as usize) * (out_h as usize) * 3];
         let mut bmi = BitmapInfoHeader {
@@ -4461,6 +4588,51 @@ fn capture_guru_hd_bgr(out_w: u16, out_h: u16) -> Option<Vec<u8>> {
 
 fn toggle_screen_broadcast(w: H) {
     let existing = STATE.with(|st| st.borrow_mut().broadcast_stop.take());
+    if let Some(stop_flag) = existing {
+        stop_flag.store(true, std::sync::atomic::Ordering::SeqCst);
+        let (lh_opt, ph_opt, online_pcs) = STATE.with(|st| {
+            let s = st.borrow();
+            (
+                s.lan_hub.clone(),
+                s.portal_hub.clone(),
+                s.rows
+                    .iter()
+                    .filter(|r| r.is_online)
+                    .map(|r| r.pc.clone())
+                    .collect::<Vec<_>>(),
+            )
+        });
+        if let Some(ref ph) = ph_opt {
+            set_broadcast_frame(ph, false, None);
+        }
+        if let Some(ref lh) = lh_opt {
+            for pc in &online_pcs {
+                LanHub::enqueue_command(lh, pc, "BCAST_OFF", "");
+            }
+        }
+        set_text(w, ID_BROADCAST_BTN, "Siaran HD");
+        record_audit_log("Menghentikan Siaran Layar HD Guru");
+        dialog(
+            w,
+            "Siaran Layar HD telah dihentikan di seluruh PC siswa.",
+            0x40,
+        );
+        return;
+    }
+
+    // Open Share Screen Source Picker (Layar Penuh atau Jendela/Tab tertentu)
+    let sources = enumerate_share_sources(w);
+    let labels: Vec<String> = sources.iter().map(|(l, _)| l.clone()).collect();
+    STATE.with(|st| st.borrow_mut().broadcast_sources = sources);
+    let entries: Vec<(&str, i32)> = labels
+        .iter()
+        .enumerate()
+        .map(|(i, s)| (s.as_str(), ID_BCAST_SRC_BASE + i as i32))
+        .collect();
+    open_flyout_menu(w, ID_BROADCAST_BTN, &entries, 0);
+}
+
+fn start_screen_broadcast(w: H, target_hwnd: H, source_label: &str) {
     let (lh_opt, ph_opt, online_pcs) = STATE.with(|st| {
         let s = st.borrow();
         (
@@ -4473,35 +4645,6 @@ fn toggle_screen_broadcast(w: H) {
                 .collect::<Vec<_>>(),
         )
     });
-
-    if let Some(stop_flag) = existing {
-        stop_flag.store(true, std::sync::atomic::Ordering::SeqCst);
-        if let Some(ref ph) = ph_opt {
-            set_broadcast_frame(ph, false, None);
-        }
-        if let Some(ref lh) = lh_opt {
-            for pc in &online_pcs {
-                LanHub::enqueue_command(lh, pc, "BCAST_OFF", "");
-            }
-        }
-        set_text(w, ID_BROADCAST_BTN, "Siaran Layar HD");
-        record_audit_log("Menghentikan Siaran Layar HD Guru");
-        dialog(
-            w,
-            "Siaran Layar HD telah dihentikan di seluruh PC siswa.",
-            0x40,
-        );
-        return;
-    }
-
-    if online_pcs.is_empty() {
-        dialog(
-            w,
-            "Belum ada PC siswa yang Online untuk menerima Siaran Layar HD.",
-            0x30,
-        );
-        return;
-    }
     let Some(ph) = ph_opt else {
         return;
     };
@@ -4510,12 +4653,21 @@ fn toggle_screen_broadcast(w: H) {
         .ok()
         .map(|g| (g.local_ip.clone(), g.active_port))
         .unwrap_or_else(|| ("127.0.0.1".to_string(), 8080));
-    let host_port = format!("{ip}:{port}");
+
+    // Include ALL local IPv4s so clients on any NIC/subnet can pull HD frames reliably
+    let mut ips = detect_all_local_ipv4();
+    if !ip.is_empty() && !ips.iter().any(|x| x == &ip) {
+        ips.insert(0, ip.clone());
+    }
+    if ips.is_empty() {
+        ips.push("127.0.0.1".to_string());
+    }
+    let host_payload = format!("{}|{}", ips.join(","), port);
 
     let stop_flag = Arc::new(std::sync::atomic::AtomicBool::new(false));
     STATE.with(|st| st.borrow_mut().broadcast_stop = Some(Arc::clone(&stop_flag)));
 
-    if let Some(bgr) = capture_guru_hd_bgr(1280, 720) {
+    if let Some(bgr) = capture_guru_source_hd_bgr(target_hwnd, 1280, 720) {
         let enc = encode_bgr_to_rle565(1280, 720, &bgr);
         set_broadcast_frame(&ph, true, Some(enc));
     } else {
@@ -4526,34 +4678,47 @@ fn toggle_screen_broadcast(w: H) {
     let stop_bg = Arc::clone(&stop_flag);
     std::thread::spawn(move || {
         while !stop_bg.load(std::sync::atomic::Ordering::Relaxed) {
-            if let Some(bgr) = capture_guru_hd_bgr(1280, 720) {
+            if let Some(bgr) = capture_guru_source_hd_bgr(target_hwnd, 1280, 720) {
                 let enc = encode_bgr_to_rle565(1280, 720, &bgr);
                 set_broadcast_frame(&ph_bg, true, Some(enc));
             }
-            std::thread::sleep(std::time::Duration::from_millis(220));
+            std::thread::sleep(std::time::Duration::from_millis(200));
         }
         set_broadcast_frame(&ph_bg, false, None);
     });
 
     if let Some(ref lh) = lh_opt {
         for pc in &online_pcs {
-            LanHub::enqueue_command(lh, pc, "BCAST_ON", &host_port);
+            LanHub::enqueue_command(lh, pc, "BCAST_ON", &host_payload);
         }
     }
     set_text(w, ID_BROADCAST_BTN, "Hentikan Siaran");
     record_audit_log(&format!(
-        "Memulai Siaran Layar HD (1280x720) ke {} PC Online",
+        "Memulai Siaran HD ({source_label}) ke {} PC Online",
         online_pcs.len()
     ));
-    dialog(
+    let choice = dialog_actions(
         w,
+        "Siaran Layar HD Aktif",
         &format!(
-            "Siaran Layar Guru HD (1280x720) AKTIF untuk {} PC Online!\n\n\
-             Layar PC Anda kini tampil langsung di seluruh monitor siswa. Klik 'Hentikan Siaran' kapan saja untuk mengakhiri.",
+            "Sumber Siaran : {source_label}\n\
+             Resolusi HD   : 1280×720 (~5 FPS LAN)\n\
+             PC Online     : {} komputer menerima otomatis\n\
+             Pratinjau Web : http://{ip}:{port}/live\n\n\
+             Klik 'Hentikan Siaran' di toolbar Ruang Lab kapan saja untuk berhenti.",
             online_pcs.len()
         ),
-        0x40,
+        0,
+        "Oke",
+        "Buka Pratinjau",
+        "",
     );
+    if choice == 2 {
+        let url = format!("http://{ip}:{port}/live");
+        unsafe {
+            ShellExecuteW(0, wide("open").as_ptr(), wide(&url).as_ptr(), 0, 0, 5);
+        }
+    }
 }
 
 #[allow(dead_code)]
@@ -13828,6 +13993,13 @@ fn command(w: H, id: i32, notify_code: usize) {
         ID_MENU_GUIDE => show_quick_guide_dialog(w),
         ID_MENU_MOBILE_PWA => show_mobile_pwa_dialog(w),
         ID_BROADCAST_BTN => toggle_screen_broadcast(w),
+        id if (ID_BCAST_SRC_BASE..ID_BCAST_SRC_BASE + 16).contains(&id) => {
+            let idx = (id - ID_BCAST_SRC_BASE) as usize;
+            let chosen = STATE.with(|st| st.borrow().broadcast_sources.get(idx).cloned());
+            if let Some((label, hwnd)) = chosen {
+                start_screen_broadcast(w, hwnd, &label);
+            }
+        }
         ID_WEB_BLOCK_BTN => {
             STATE.with(|st| {
                 let mut s = st.borrow_mut();

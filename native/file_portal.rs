@@ -1,4 +1,4 @@
-﻿use crate::common::*;
+use crate::common::*;
 use crate::lan_server::LanHub;
 use std::{
     collections::HashMap,
@@ -905,6 +905,73 @@ fn handle_http_connection(mut stream: TcpStream, hub: Arc<Mutex<PortalHub>>) {
                 "200 OK",
                 "application/javascript; charset=utf-8",
                 PWA_SW_JS.as_bytes(),
+            );
+        }
+        ("GET", "/live") => {
+            let html = r#"<!doctype html>
+<html lang="id"><head><meta charset="utf-8"><meta name="viewport" content="width=device-width,initial-scale=1">
+<title>Siaran Layar HD · InksLab by Inkscod</title>
+<style>
+*{box-sizing:border-box;margin:0;padding:0;font-family:system-ui,-apple-system,Segoe UI,sans-serif}
+body{background:#09090b;color:#fafafa;height:100vh;display:flex;flex-direction:column;overflow:hidden}
+header{height:48px;background:#141417;border-bottom:1px solid #27272a;padding:0 18px;display:flex;align-items:center;justify-content:space-between}
+.brand{display:flex;align-items:center;gap:10px;font-weight:700;font-size:14px}
+.dot{width:9px;height:9px;border-radius:50%;background:#22c55e;box-shadow:0 0 8px #22c55e}
+.pill{font-size:12px;padding:4px 10px;border-radius:6px;background:#143322;color:#22c55e;font-weight:600}
+.pill.off{background:#3f1518;color:#ef4444}
+main{flex:1;display:flex;align-items:center;justify-content:center;padding:12px;position:relative}
+canvas{max-width:100%;max-height:100%;background:#111113;border-radius:8px;box-shadow:0 12px 36px rgba(0,0,0,.5)}
+#msg{position:absolute;color:#a1a1aa;font-size:14px}
+</style></head><body>
+<header>
+  <div class="brand"><span class="dot"></span> InksLab · Siaran Layar Guru HD (1280×720)</div>
+  <div id="st" class="pill">Menghubungkan...</div>
+</header>
+<main><div id="msg">Menunggu frame siaran HD dari PC Guru...</div><canvas id="cv" width="1280" height="720"></canvas></main>
+<script>
+const cv=document.getElementById('cv'),ctx=cv.getContext('2d'),st=document.getElementById('st'),msg=document.getElementById('msg');
+function decodeLNXB(buf){
+  const u=new Uint8Array(buf);
+  if(u.length<8||u[0]!==76||u[1]!==78||u[2]!==88||u[3]!==66)return null;
+  const w=u[4]|(u[5]<<8),h=u[6]|(u[7]<<8);
+  const img=ctx.createImageData(w,h),d=img.data;
+  let i=8,p=0,tot=w*h;
+  while(i<u.length&&p<tot){
+    const c=u[i++];
+    if(c&0x80){
+      const n=(c&0x7f)+1;
+      if(i+1>=u.length)break;
+      const v=u[i]|(u[i+1]<<8);i+=2;
+      const r=((v>>11)&31)*255/31|0,g=((v>>5)&63)*255/63|0,b=(v&31)*255/31|0;
+      for(let k=0;k<n&&p<tot;k++,p++){const o=p*4;d[o]=r;d[o+1]=g;d[o+2]=b;d[o+3]=255;}
+    }else{
+      const n=(c&0x7f)+1;
+      for(let k=0;k<n&&p<tot&&i+1<u.length;k++,p++){
+        const v=u[i]|(u[i+1]<<8);i+=2;
+        const o=p*4;d[o]=((v>>11)&31)*255/31|0;d[o+1]=((v>>5)&63)*255/63|0;d[o+2]=(v&31)*255/31|0;d[o+3]=255;
+      }
+    }
+  }
+  return {w,h,img};
+}
+async function poll(){
+  try{
+    const r=await fetch('/api/broadcast/frame?_='+Date.now(),{cache:'no-store'});
+    if(r.status===204){st.textContent='Siaran Berhenti';st.className='pill off';msg.style.display='block';msg.textContent='Siaran Layar HD belum aktif atau sudah dihentikan oleh Guru.';}
+    else if(r.status===200){
+      const dec=decodeLNXB(await r.arrayBuffer());
+      if(dec){if(cv.width!==dec.w||cv.height!==dec.h){cv.width=dec.w;cv.height=dec.h;}ctx.putImageData(dec.img,0,0);msg.style.display='none';st.textContent='LIVE HD · '+dec.w+'×'+dec.h;st.className='pill';}
+    }
+  }catch(e){st.textContent='Terputus';st.className='pill off';}
+  setTimeout(poll,200);
+}
+poll();
+</script></body></html>"#;
+            send_http_response(
+                &mut stream,
+                "200 OK",
+                "text/html; charset=utf-8",
+                html.as_bytes(),
             );
         }
         ("GET", "/api/broadcast/frame") => {
