@@ -2155,6 +2155,12 @@ fn execute_verified_command(action: &str, payload: &str) {
         "UNBLOCKWEB" => {
             apply_web_blocker("", false);
         }
+        "SETLAB" => {
+            let new_lab = payload.trim();
+            if !new_lab.is_empty() {
+                let _ = fs::write(client_lab_file(), new_lab);
+            }
+        }
         "SHUTDOWN" => {
             let _ = Command::new("shutdown.exe")
                 .args([

@@ -735,6 +735,7 @@ const ID_INL_BLOCK_ON: i32 = 229;
 const ID_INL_BLOCK_OFF: i32 = 230;
 const ID_LAB_BACK_ALL: i32 = 231;
 const ID_SET_MANAGE_LABS: i32 = 232;
+const ID_RENAME_LAB_BTN: i32 = 233;
 const ID_BCAST_SRC_BASE: i32 = 900;
 
 // Remote Screen Viewer Modal Control IDs
@@ -2766,7 +2767,9 @@ fn button_variant(id: i32) -> BtnVariant {
         | ID_DASH_SC_PORTAL | ID_DASH_SC_HIST | ID_HIST_FLAG_BTN | ID_HIST_EXPORT_BTN
         | ID_MENU_APP_CTRL | ID_MENU_SCHEDULE | ID_MENU_HW_HIST | ID_MENU_AUDIT | ID_MENU_USERS
         | ID_MENU_ABOUT | ID_MENU_GUIDE | ID_MENU_MOBILE_PWA | ID_MON_MAP_BTN
-        | ID_SET_COPY_INSTALL | ID_LAB_BACK_ALL | ID_SET_MANAGE_LABS => BtnVariant::SoftTintPill,
+        | ID_SET_COPY_INSTALL | ID_LAB_BACK_ALL | ID_SET_MANAGE_LABS | ID_RENAME_LAB_BTN => {
+            BtnVariant::SoftTintPill
+        }
         ID_ABORT_BTN | ID_SHUT_ALL_BTN | ID_SHUTDOWN_BTN | ID_HIST_CLEAR_BTN | ID_INL_BLOCK_ON => {
             BtnVariant::DangerOutlinePill
         }
@@ -13348,6 +13351,115 @@ fn show_audit_log_dialog(w: H) {
     }
 }
 
+fn open_rename_current_lab_modal(w: H) {
+    let (is_super, old_lab) = STATE.with(|st| {
+        let s = st.borrow();
+        (s.current_role == "SUPERADMIN", s.selected_lab.clone())
+    });
+    if !is_super {
+        dialog(w, "Hanya Superadmin yang dapat mengganti nama Lab.", 0x30);
+        return;
+    }
+    if old_lab.is_empty() {
+        open_manage_labs_modal(w);
+        return;
+    }
+    let (res, new_name_raw, _, _) = show_custom_modal(
+        w,
+        ModalKind::SendMessage,
+        "Ganti Nama Laboratorium",
+        &format!(
+            "Ubah nama '{old_lab}' — otomatis memperbarui akun Guru & seluruh PC siswa di lab ini."
+        ),
+        &[(
+            "Nama Laboratorium Baru",
+            &old_lab,
+            "Contoh: Lab TKJ 1 / Lab RPL 1...",
+            false,
+        )],
+        "Simpan Nama",
+        None,
+        "Batal",
+        "",
+    );
+    let new_lab = new_name_raw
+        .trim()
+        .replace(['|', ',', ';', '\r', '\n'], " ");
+    let new_lab = new_lab.trim().to_string();
+    if res != 1 || new_lab.is_empty() || new_lab == old_lab {
+        return;
+    }
+    let (labs_ser, cfg_clone, ph_opt, lh_opt, pcs_in_lab) = STATE.with(|st| {
+        let mut s = st.borrow_mut();
+        for item in &mut s.admin_cfg.lab_list {
+            if item.eq_ignore_ascii_case(&old_lab) {
+                *item = new_lab.clone();
+            }
+        }
+        if s.admin_cfg.lab_name.eq_ignore_ascii_case(&old_lab) {
+            s.admin_cfg.lab_name = new_lab.clone();
+        }
+        for u in &mut s.admin_cfg.users {
+            if u.assigned_lab.eq_ignore_ascii_case(&old_lab) {
+                u.assigned_lab = new_lab.clone();
+            }
+        }
+        let _ = s.admin_cfg.save();
+        s.selected_lab = new_lab.clone();
+        let pcs: Vec<String> = s
+            .rows
+            .iter()
+            .filter(|r| r.is_online && r.lab.eq_ignore_ascii_case(&old_lab))
+            .map(|r| r.pc.clone())
+            .collect();
+        (
+            s.admin_cfg.labs_serialized(),
+            s.admin_cfg.clone(),
+            s.portal_hub.clone(),
+            s.lan_hub.clone(),
+            pcs,
+        )
+    });
+    if let Some(lh) = lh_opt {
+        for pc in &pcs_in_lab {
+            LanHub::enqueue_command(&lh, pc, "SETLAB", &new_lab);
+        }
+    }
+    if let Some(ph) = ph_opt {
+        if let Some(tpl) = locate_agent_template() {
+            let all_ips = detect_all_local_ipv4();
+            let host = if !all_ips.is_empty() {
+                all_ips.join(",")
+            } else {
+                cfg_clone.master_host_hint.clone()
+            };
+            set_installer_source(
+                &ph,
+                tpl,
+                ClientBundleConfig {
+                    lab_name: labs_ser,
+                    secret_key: cfg_clone.secret_key,
+                    master_host: host,
+                    shared_folder: cfg_clone.shared_folder,
+                    tcp_port: CONTROL_PORT,
+                },
+            );
+        }
+    }
+    set_text(w, ID_LAB_DROP_BTN, &new_lab);
+    record_audit_log(&format!("Mengganti nama Lab '{old_lab}' -> '{new_lab}'"));
+    refresh(w, false);
+    layout(w);
+    dialog(
+        w,
+        &format!(
+            "Nama Lab berhasil diubah menjadi '{new_lab}'!\nDisinkronkan ke {} PC siswa online & akun Guru terkait.",
+            pcs_in_lab.len()
+        ),
+        0x40,
+    );
+}
+
 fn open_manage_labs_modal(w: H) {
     let (is_super, cur_spec) = STATE.with(|st| {
         let s = st.borrow();
@@ -14478,6 +14590,7 @@ fn command(w: H, id: i32, notify_code: usize) {
             layout(w);
         }
         ID_SET_MANAGE_LABS => open_manage_labs_modal(w),
+        ID_RENAME_LAB_BTN => open_rename_current_lab_modal(w),
         ID_LAB_VIEW_GRID | ID_LAB_VIEW_TABLE | ID_LAB_VIEW_MAP => {
             let mode = (id - ID_LAB_VIEW_GRID) as u8;
             STATE.with(|st| {
@@ -15535,6 +15648,18 @@ fn layout(w: H) {
         scale(126),
         ph_btn_h,
     );
+    show_mv(
+        ID_RENAME_LAB_BTN,
+        page == 1 && is_super,
+        if in_specific_lab {
+            page_hdr.right - lab_w - scale(8) - scale(126) - scale(8) - scale(134)
+        } else {
+            page_hdr.right - lab_w - scale(8) - scale(134)
+        },
+        ph_btn_y,
+        scale(134),
+        ph_btn_h,
+    );
 
     // --- PAGE 0: DASHBOARD CARD LINKS ---
     show_mv(
@@ -16099,6 +16224,7 @@ fn is_pill_button_id(id: i32) -> bool {
             | ID_INL_BLOCK_OFF
             | ID_LAB_BACK_ALL
             | ID_SET_MANAGE_LABS
+            | ID_RENAME_LAB_BTN
             | ID_SYS_FIREWALL_BTN
             | ID_SYS_COPYKEY_BTN
             | ID_SYS_OTA_BTN
@@ -17026,6 +17152,7 @@ fn main() {
         add_pill(ID_INL_BLOCK_OFF, "Buka Semua Situs");
         add_pill(ID_LAB_BACK_ALL, "← Semua Lab");
         add_pill(ID_SET_MANAGE_LABS, "Atur Jumlah Lab");
+        add_pill(ID_RENAME_LAB_BTN, "Ganti Nama Lab");
         let ed_pdom = add(
             "EDIT",
             ID_INL_PORTAL_DOM,
